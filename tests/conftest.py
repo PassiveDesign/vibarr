@@ -42,7 +42,7 @@ def settings(tmp_path: Path) -> Settings:
 @pytest.fixture
 def library(tmp_path: Path) -> Iterator[tuple[Settings, sqlite3.Connection]]:
     """A migrated database with one artist, one track and one approved video (M3 tests)."""
-    from tests.m3_fixtures import connect, m3_settings, seed_library
+    from m3_fixtures import connect, m3_settings, seed_library
 
     settings = m3_settings(tmp_path)
     conn = connect(settings)

@@ -12,8 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-
-from tests.m3_fixtures import (
+from m3_fixtures import (
     NOW,
     album_dir,
     connect,
@@ -22,6 +21,7 @@ from tests.m3_fixtures import (
     seed_library,
     stub_control,
 )
+
 from vibarr import download, faststart, storage
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter
 from vibarr.config import Settings

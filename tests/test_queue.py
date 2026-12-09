@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from m3_fixtures import connect, m3_settings, seed_library
 
 from vibarr import db, worker
 from vibarr.api.app import create_app
@@ -18,13 +19,7 @@ API_KEY = "test-api-key"
 NOW = "2026-12-10T00:00:00Z"
 
 
-def make_settings(tmp_path: Path) -> Settings:
-    return __import__("tests.m3_fixtures", fromlist=["m3_settings"]).m3_settings(tmp_path)
-
-
 def seed(conn: sqlite3.Connection, settings: Settings) -> None:
-    from tests.m3_fixtures import seed_library
-
     seed_library(conn, settings, video_id="aaaaaaaaaa1", song_title="Song One")
     seed_library(
         conn,
@@ -37,9 +32,8 @@ def seed(conn: sqlite3.Connection, settings: Settings) -> None:
 
 @pytest.fixture
 def client(tmp_path: Path) -> Iterator[TestClient]:
-    from tests.m3_fixtures import connect
 
-    settings = make_settings(tmp_path)
+    settings = m3_settings(tmp_path)
     conn = connect(settings)
     seed(conn, settings)
     conn.close()
@@ -200,9 +194,8 @@ def test_jobs_page_renders_the_queue(client: TestClient) -> None:
 
 
 def test_claim_next_honours_attempts_and_type_filters(tmp_path: Path) -> None:
-    from tests.m3_fixtures import connect
 
-    settings = make_settings(tmp_path)
+    settings = m3_settings(tmp_path)
     conn = connect(settings)
     try:
         drained = worker.enqueue(conn, "discover")
@@ -224,9 +217,8 @@ def test_claim_next_honours_attempts_and_type_filters(tmp_path: Path) -> None:
 
 
 def test_worker_never_claims_download_jobs(tmp_path: Path) -> None:
-    from tests.m3_fixtures import connect
 
-    settings = make_settings(tmp_path)
+    settings = m3_settings(tmp_path)
     conn = connect(settings)
     try:
         worker.enqueue(conn, "download", {"video_id": "aaaaaaaaaa1"})
