@@ -8,6 +8,7 @@ password leaves the LAN-only UI open, as documented in plan §0.4.
 from __future__ import annotations
 
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import parse_qs
@@ -17,11 +18,12 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
-from vibarr import channels, download, worker
+from vibarr import channels, download, plex_refresh, worker
 from vibarr.api import routes_queue, routes_videos
 from vibarr.api.deps import get_db, get_settings
 from vibarr.api.routes_artists import _artist_row, artist_summaries
 from vibarr.channels import UC_RE, parse_youtube_target
+from vibarr.config import Settings
 from vibarr.models import ChannelRole
 
 router = APIRouter(prefix="/ui")
@@ -292,3 +294,69 @@ async def sweep_jobs_form(request: Request) -> RedirectResponse:
     videos = download.downloadable_videos(conn, artist_ids=artist_ids)
     download.enqueue_download_jobs(conn, videos)
     return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
+
+
+# --------------------------------------------------------------------------- M4 pages
+
+
+def next_sweep_at(settings: Settings) -> str | None:
+    """The next fire time of ``VIBARR_SWEEP_CRON`` in the configured timezone."""
+    from apscheduler.triggers.cron import CronTrigger
+
+    try:
+        trigger = CronTrigger.from_crontab(settings.sweep_cron, timezone=settings.timezone)
+        upcoming = trigger.get_next_fire_time(None, datetime.now(UTC))
+    except (ValueError, TypeError):
+        return None
+    return upcoming.strftime("%Y-%m-%d %H:%M %Z") if upcoming is not None else None
+
+
+def base_context(request: Request) -> dict[str, object]:
+    """Context shared by the pages that show the Plex banner."""
+    banner = [dict(failure) for failure in plex_refresh.recent_failures(get_db(request), limit=5)]
+    return {"plex_banner": banner}
+
+
+@router.get("/settings", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def settings_page(request: Request) -> HTMLResponse:
+    """Runtime state: queue pacing, the sweep schedule and Plex refresh health."""
+    conn = get_db(request)
+    settings = get_settings(request)
+    failures = [dict(failure) for failure in plex_refresh.recent_failures(conn)]
+    context: dict[str, object] = {
+        **base_context(request),
+        "settings": settings,
+        "paused": download.paused(conn),
+        "downloaded_last_hour": download.downloads_in_last_hour(conn),
+        "next_sweep": next_sweep_at(settings),
+        "plex_enabled": plex_refresh.enabled(settings),
+        "plex_section_id": settings.plex_section_id,
+        "plex_placements": len(plex_refresh.placed_artist_ids(conn)),
+        "plex_failures": failures,
+    }
+    return templates.TemplateResponse(request=request, name="settings.html", context=context)
+
+
+@router.post("/settings/plex-refresh", dependencies=[Depends(require_ui_auth)])
+def refresh_plex_form(request: Request) -> RedirectResponse:
+    """Queue one Plex refresh pass from the settings page."""
+    from vibarr.api.routes_plex import enqueue_refresh
+
+    enqueue_refresh(get_db(request), get_settings(request))
+    return RedirectResponse(url="/ui/settings", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/dryrun", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def dryrun_page(request: Request) -> HTMLResponse:
+    """Every pending video's exact target filename and absolute path, per mode."""
+    conn = get_db(request)
+    settings = get_settings(request)
+    entries = [entry.as_dict() for entry in download.dry_run(settings, conn)]
+    context: dict[str, object] = {
+        **base_context(request),
+        "videos": entries,
+        "modes": list(download.PLACEMENT_MODES),
+        "configured_mode": str(settings.output_mode),
+        "total": len(entries),
+    }
+    return templates.TemplateResponse(request=request, name="dryrun.html", context=context)

@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Settings · Vibarr{% endblock %}
+{% block content %}
+  <h1>Settings</h1>
+
+  <section class="panel">
+    <h2>Queue and pacing</h2>
+    <dl class="facts">
+      <dt>State</dt><dd>{{ "paused" if paused else "running" }}</dd>
+      <dt>Downloads in the last hour</dt>
+      <dd>{{ downloaded_last_hour }} of {{ settings.max_downloads_per_hour }}</dd>
+      <dt>Concurrency</dt><dd>{{ settings.concurrency }}</dd>
+      <dt>Quiet hours</dt>
+      <dd>{{ settings.quiet_hours or "off" }}</dd>
+      <dt>Nightly sweep</dt>
+      <dd><code>{{ settings.sweep_cron }}</code>{% if next_sweep %} — next {{ next_sweep }}{% endif %}</dd>
+      <dt>Output mode</dt><dd>{{ settings.output_mode }}</dd>
+      <dt>Music directory</dt><dd><code>{{ settings.music_dir }}</code></dd>
+      <dt>Music videos directory</dt><dd><code>{{ settings.musicvideos_dir }}</code></dd>
+    </dl>
+    <div class="actions">
+      <form method="post" action="/ui/jobs/pause"><button type="submit">Pause queue</button></form>
+      <form method="post" action="/ui/jobs/resume"><button type="submit">Resume queue</button></form>
+      <a class="button" href="/ui/dryrun">Dry-run preview</a>
+      <a class="button" href="/ui/jobs">Jobs</a>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Plex refresh</h2>
+    <dl class="facts">
+      <dt>Configured</dt>
+      <dd>{{ "auto" if plex_enabled else "never / not configured" }}</dd>
+      <dt>Section</dt>
+      <dd>{{ plex_section_id if plex_section_id else "discovered at refresh time" }}</dd>
+      <dt>Artist debounce</dt><dd>{{ settings.plex_refresh_artist_debounce_s }} s</dd>
+      <dt>Library debounce</dt><dd>{{ settings.plex_refresh_library_debounce_s }} s</dd>
+      <dt>Artists with placed videos</dt><dd>{{ plex_placements }}</dd>
+    </dl>
+    <form method="post" action="/ui/settings/plex-refresh">
+      <button type="submit">Refresh Plex now</button>
+    </form>
+    {% if plex_failures %}
+      <h3>Recent failures</h3>
+      <table class="grid">
+        <thead><tr><th>When</th><th>Artist</th><th>Error</th><th>Path</th></tr></thead>
+        <tbody>
+          {% for failure in plex_failures %}
+            <tr>
+              <td>{{ failure.ts }}</td>
+              <td>{{ failure.artist or failure.artist_id }}</td>
+              <td>{{ failure.error }}</td>
+              <td><code>{{ failure.path or "—" }}</code></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted">No Plex refresh failures recorded.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Integrations</h2>
+    <dl class="facts">
+      <dt>Artist source</dt><dd>{{ settings.artist_source }}</dd>
+      <dt>Lidarr</dt><dd>{{ "configured" if settings.lidarr_url else "not configured" }}</dd>
+      <dt>Plex URL</dt><dd>{{ "configured" if settings.plex_url else "not configured" }}</dd>
+      <dt>Notifications</dt>
+      <dd>{{ "enabled" if settings.notify_url else "disabled (set VIBARR_NOTIFY_URL)" }}</dd>
+      <dt>Disk warning threshold</dt><dd>{{ settings.disk_warn_pct }}% free</dd>
+      <dt>yt-dlp</dt>
+      <dd><code>{{ settings.ytdlp_resolved or "not resolved" }}</code></dd>
+    </dl>
+    <p class="muted">
+      Secrets are never shown here: the API key, Plex token, Lidarr key and UI password are
+      redacted in logs and omitted from every page.
+    </p>
+  </section>
+{% endblock %}

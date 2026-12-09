@@ -1,0 +1,185 @@
+# Decisions
+
+Why Vibarr works the way it does. This is the public mirror of the build plan's assumptions: the choices that
+were open, what was decided, and what it costs. The three decisions the brief settled are not revisited here
+(inline placement by default, IMVDb optional and off, Lidarr read-only).
+
+---
+
+## Scope and shape
+
+1. **One container, one process.** FastAPI serves the UI and API; a worker thread and a download pool drain the
+   job queue; APScheduler holds two jobs. No message broker, no separate worker image, no `docker compose` stack
+   beyond the one service. Costs: the web process and the downloader share a lifecycle, so a crash takes both
+   down — acceptable because the queue is in SQLite and every job is resumable.
+
+2. **SQLite with numbered SQL migrations, no ORM and no alembic.** Forward-only, one transaction per file,
+   idempotent on re-run. Alembic on SQLite turns almost every change into a table rebuild; the schema here is
+   small and append-only. Costs: hand-written DDL, and a schema change in a future version must be written as a
+   table-rebuild migration by hand.
+
+3. **Python 3.12 in the image and in CI**, even when a development host runs newer. Pins are exact
+   (`fastapi==0.165.2`, `httpx==0.29.0`, `pydantic==2.14.4`, `ytmusicapi==1.12.4`, …) because the FastAPI
+   `[standard]` extra would otherwise pull two incompatible httpx majors.
+
+4. **`mypy --strict` plus `disallow_any_explicit`.** `--strict` alone does not reject a written-out `Any`, and
+   the constraint is "no `Any` in public signatures" — the extra flag is what actually enforces it. Parsed vendor
+   JSON is typed as `object` and narrowed, never annotated `Any`.
+
+---
+
+## Idempotency and file safety
+
+5. **`.part` + atomic rename, in the target directory.** Every file — video, NFO, artwork — is written to
+   `<final>.part`, fsynced, renamed, then the directory is fsynced. A crash leaves a `.part`, never a truncated
+   video. Cross-filesystem moves are safe because the `.part` always sits next to its final path.
+
+6. **"Partial files cleaned on start" means two different things, deliberately.** Orphaned `*.part` files in the
+   music and music-video trees are removed; an in-flight `.part` **inside** `.staging` is kept, because that is
+   what makes a mid-queue restart resume instead of re-download. Staging entries older than seven days are swept.
+   Without the split, the two requirements would contradict each other.
+
+7. **Deletion is opt-in and confined to files Vibarr created.** Only two categories may ever be removed: files
+   inside the music-video tree (which Vibarr owns), and `.part` files anywhere (an artifact of this tool by
+   construction). A placed video inside an album directory is only deleted as part of a relink you asked for.
+   Every removal — including a refusal — is logged with its inputs.
+
+8. **Every naming or placement decision writes an audit row** with the inputs that produced it: mode, video id,
+   track id, the exact track prefix reused, song title, content type, token, final path, `job_id`. "Why is this
+   file named this?" is answerable from the database alone.
+
+9. **Lidarr is never written to.** Unmatched videos never create Lidarr entries; the artist list is imported and
+   the library is left alone.
+
+---
+
+## Naming and placement
+
+10. **Inline reuses the exact track filename; it never re-derives one from a template.** Plex requires the video
+    name to start with the *exact* track filename stem. Re-deriving from Lidarr's rename scheme would drift the
+    moment the operator changes the template. Costs: an artist whose tracks are renamed after placement needs a
+    relink.
+
+11. **The 200-character cap truncates only the descriptive part.** The track prefix and the type token are
+    load-bearing (one for Plex's association, one for the content-type contract), so they are never cut.
+
+12. **Unmatched videos are placed in the global layout and marked `unlinked`.** Skipping them would lose them;
+    guessing a track would misname them. A human relink moves the file inline afterwards, under the same atomic
+    rule, with both paths logged.
+
+13. **`poster.jpg` / `fanart.jpg` are only written into Vibarr-owned artist folders**, never into album
+    directories, where those exact filenames are what Plex and Lidarr already use for the album's own art.
+
+14. **`symlink` mode ships but is not the default and is not verified on Plex.** Symlink following depends on the
+    server platform; `inline` is the brief's default and `global` is the documented fallback for read-only music
+    shares.
+
+15. **Content-type detection only affects naming.** It reads the upload title (`interview`, `behind the scenes`,
+    `concert`/`live at`, `lyric`); the scoring penalties are a separate, independent mechanism.
+
+---
+
+## Discovery and scoring
+
+16. **The video type comes from two calls, not one.** YouTube Music's artist page does not carry `videoType` on
+    its video shelf; the working chain is `get_artist → videos.browseId → get_playlist(browseId)` and the type
+    lives on the playlist rows. `OMV` is the official source; `ATV` (audio-only) and `UGC` are skipped.
+
+17. **View counts are joined from the shelf row.** The playlist rows return `views = None`, but the artist shelf
+    rows carry `"358M"`-style strings. The adapter joins on `videoId` and normalises K/M/B to an integer, or
+    leaves it NULL when unknown. This keeps the views signal alive on the dominant source.
+
+18. **Scoring is pure and reproducible.** Weights and thresholds are configuration, the artist's median view
+    count is computed by the caller over the whole sweep batch (median of the lower half, requiring at least
+    three rows with known views), and every score is recomputable from stored candidate rows alone. A score that
+    cannot be explained from the stored signals is a bug.
+
+19. **The maximum raw score is 105, clamped to 100.** Source 40 + channel role 20 + official marker 15 +
+    duration 20 + year 5 + views 5. The brief's scale is 0–100; clamping preserves it while the auto-accept band
+    still requires catalogue-grade signals.
+
+20. **Uncertainty goes to a human, never to an automatic wrong answer.** Below the match confidence floor, a
+    video is stored `unlinked` rather than attached to a track. A candidate whose channel was only inferred by
+    search can never auto-accept until the channel is approved.
+
+21. **IMVDb is off by default.** Its search API is retired and v1 is being replaced, so entity ids come from an
+    operator-supplied CSV and nothing is required for the product to work.
+
+---
+
+## Downloads
+
+22. **The yt-dlp format selector asks for AVC/AAC and never transcodes.** `bv*[vcodec^=avc1][height<=1080] +
+    ba[acodec^=mp4a]` with a `b[ext=mp4]` fallback. If a file must be transcoded to be usable, the job fails with
+    `no_stream` instead — transcoding is an explicit non-goal.
+
+23. **Faststart is guaranteed by a post-step, not by a yt-dlp flag.** `--merge-output-format` is ignored when no
+    merge happens and `--remux-video` only fires on a container change; a single-format download gets no ffmpeg
+    pass at all. Vibarr parses the MP4 boxes itself and, when `moov` is not first, remuxes losslessly with
+    `-movflags +faststart`.
+
+24. **`--cookies` gets a copy, never the read-only mount.** yt-dlp writes the jar back to the file it reads, so
+    each job copies the jar to a `0600` file under `/config` and passes that. Neither path is ever logged.
+
+25. **`bot_check` never retries.** It is the one failure class where a retry makes things worse. Every other
+    class uses the shared policy (3 attempts, 1 s → 2 s → 4 s with jitter).
+
+26. **Pacing is deliberately conservative**: `VIBARR_CONCURRENCY` processes (1–4), a rolling hourly cap, optional
+    quiet hours, all enforced before a job is claimed.
+
+---
+
+## Plex
+
+27. **A scan and a metadata refresh are both required.** Plex's own documentation says a new local video is not
+    attached to an artist until that artist is refreshed; a library scan only indexes files. Vibarr does the
+    partial scan by artist directory and then the item refresh by `ratingKey` — and the item refresh is a
+    **`PUT`**, not a `GET`: the build plan assumed `GET` (findings §4c listed it as unverified), the probe
+    against a live server answered `404` for `GET` and `200` for `PUT`, and the client sends `PUT`.
+
+28. **Debounce is two-level.** One scan+refresh per artist per 10 minutes, and one library-wide operation per
+    hour: the artist listing used to resolve `ratingKey` is cached for an hour, and a library-wide scan is only
+    issued when no per-artist directory can be named. Both timestamps live in the `setting` table, so a restart
+    does not reset them.
+
+29. **The Plex token travels in a header, never in a URL**, so it cannot leak through request logging — even
+    though Plex accepts both forms.
+
+30. **Refresh failures are shown, not fatal.** Every failure is an `event kind='plex_refresh'` row, a banner on
+    `/ui/settings`, and a counter on `/metrics`. A completed download batch is never rolled back because Plex was
+    unreachable.
+
+---
+
+## Operations
+
+31. **Ownership is an in-process drop** (`VIBARR_PUID`/`VIBARR_PGID`): the container starts as root only to take
+    ownership of `/config` and then drops to the configured ids. The music shares are never re-permissioned —
+    that is the operator's library, and Unraid's default share permissions already let `99:100` write them.
+
+32. **Authentication is deliberately minimal.** `/api/health` is exempt (the container healthcheck needs it and it
+    leaks nothing beyond status/version); every other `/api/*` and `/metrics` requires `X-Api-Key`; `/ui/*`
+    requires HTTP Basic only when `VIBARR_UI_PASSWORD` is set, because the product is a LAN appliance and many
+    operators front it with their own reverse proxy.
+
+33. **Notifications are four and only four.** Batch finished, first failure per artist, bot check, disk low. Each
+    is debounced; none carries a secret. More alerts would be noise, and a home media tool that cries wolf gets
+    muted.
+
+34. **No telemetry.** `/metrics` is a pull endpoint over the local database with a fixed label vocabulary. Nothing
+    is pushed anywhere, ever.
+
+35. **The UI is server-rendered Jinja with one CSS file.** No Node toolchain, no build step, nothing to keep
+    patched in the image.
+
+36. **The dry-run page is a first-class safety feature, not a debug view.** It prints the exact filename and
+    absolute path for every pending video in every mode, computed by the same function the writer calls, so it
+    cannot drift from reality.
+
+37. **The Unraid template uses generic Unraid defaults.** `/mnt/user/Music` and `/mnt/user/Media/MusicVideos` are
+    starting points, not one operator's layout; the music path must be overridden to match Lidarr's root folder,
+    which is the same path-parity rule the container needs.
+
+38. **The GHCR package is public, and that is a one-time operator action.** Publishing works with the workflow's
+    `GITHUB_TOKEN`, but flipping a package's visibility is not something that token can do (it needs the UI or a
+    classic PAT).

@@ -1,36 +1,265 @@
 # Vibarr
 
-Artist-first archiver for **official music videos**: it follows the artists in your music library (Lidarr or Plex),
-finds their official videos on YouTube, downloads them with yt-dlp, and lays them out so Plex indexes them as
-music videos with per-song metadata.
+**Artist-first archiver for official music videos.** Vibarr reads the artists you already follow in Lidarr,
+resolves each artist's official YouTube channel, discovers and scores candidate music videos, downloads the
+official ones with yt-dlp, names and places them the way Plex expects, and then refreshes your Plex music
+library so the videos appear on the right artist with the right title.
 
-Status: early development. The build brief that defines v0.1.0 is [`BRIEF.md`](BRIEF.md). Milestone M0 (skeleton,
-configuration, database, container image, CI) is complete; the import, discovery, download and Plex-refresh
-milestones follow.
+One container. SQLite only — no database server, no external account, no telemetry. Lidarr is used read-only
+and Plex is touched with exactly two documented calls (a partial scan and an item metadata refresh).
 
-## What it will do
+- **Subscribe, don't curate.** Artists come from Lidarr; channels are resolved automatically (`Lidarr` links →
+  MusicBrainz URL relationships → an identity-checked search), and any artist can be overridden by hand.
+- **Official only.** YouTube Music `OMV` source, optional IMVDb, channel playlists, then a scored review queue
+  for anything uncertain. `UGC`, `ATV` (audio-only) and topic channels are rejected by construction.
+- **Plex-legal files.** `Artist - Album - 01 - Title - Title-video.mp4` beside the track (inline, default) or a
+  global music-video folder — H.264/AAC MP4 with `moov` before `mdat`, so clients direct-play.
+- **Safe by design.** `.part` + atomic rename for every file, per-decision audit rows, a dry-run page that
+  prints the exact target path before anything is written, and no deletion outside directories Vibarr created.
+- **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
+  optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-- Subscribe to artists the way Lidarr does — no hand-maintained channel lists.
-- Resolve each artist's official / VEVO / label channels, with per-artist overrides.
-- Identify official music videos (YouTube Music `OMV`, IMVDb sources, channel playlists), score every candidate,
-  and hold anything uncertain in a review queue.
-- Download H.264 + AAC MP4s that direct-play on Apple TV, iOS and Android TV.
-- Match each video to the track it belongs to, then name and place it exactly as Plex expects
-  (`Track_Filename - Title-video.mp4` inline, or a global music-video folder).
-- Write NFO + artwork, refresh the Plex artist, and expose a metadata API for an optional Plex scanner/agent.
+Status: **v0.1.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
-## Run it
+---
+
+## What you need
+
+| Thing | Why |
+|---|---|
+| Docker (or Unraid 6.10+) | ships as one image: `ghcr.io/passivedesign/vibarr:latest` |
+| Lidarr with artists that have track files | the artist and track list, plus the exact filenames inline naming reuses |
+| A Plex **music** library | where the videos should show up |
+| Free port `8484` | web UI + API |
+
+ffmpeg and ffprobe are inside the image. You do not need Python, yt-dlp or a scheduled job — the worker and the
+schedulers run in the container.
+
+---
+
+## Install
+
+### Docker Compose
 
 ```bash
-docker build -t vibarr .
-docker run --rm -d --name vibarr -p 8484:8484 -v /your/config:/config vibarr
+git clone https://github.com/passivedesign/vibarr.git
+cd vibarr
+cp .env.example .env          # then edit: API key, Lidarr, Plex, paths
+docker compose up -d
 curl -fsS localhost:8484/api/health
 ```
 
-`/api/health` is open (the container healthcheck uses it); every other API route needs
-`X-Api-Key: $VIBARR_API_KEY`. All configuration is environment-only — start from
-[`.env.example`](.env.example). The container starts as root, takes ownership of `/config`, then drops the service
-process to `VIBARR_PUID:VIBARR_PGID` (defaults `1000:1000`); the music library is never re-permissioned.
+`docker-compose.yml` uses the published image, `read_only: true` with a `/tmp` tmpfs, and three volumes:
+
+```yaml
+- /your/config:/config                 # database, archive, cookie copies, yt-dlp upgrades, logs
+- /your/music:/music                   # your music library
+- /your/musicvideos:/musicvideos       # music videos, staging, artwork
+- /your/cookies:/cookies:ro            # optional: cookies.txt for bot checks
+```
+
+Two rules about those paths:
+
+1. **`/music` must be the same path Lidarr reports.** Inline naming reuses the exact filename and directory of
+   the matching track, so if Lidarr sees `/music/Artist/Album (Year)/track.flac`, Vibarr must see the same path
+   inside the container. A mismatch is detected and reported (`path_parity`) instead of producing wrong names.
+2. **The account running the files must be able to write both shares.** The container starts as root, takes
+   ownership of `/config` only, then drops to `VIBARR_PUID:VIBARR_PGID` (default `1000:1000`). On Unraid set
+   `99:100` (`nobody:users`).
+
+### Unraid
+
+1. Copy [`unraid/vibarr.xml`](unraid/vibarr.xml) to `/boot/config/plugins/dockerMan/templates-user/` — or paste
+   its raw GitHub URL into **Docker → Add Container → Template**.
+2. Set `VIBARR_API_KEY` (required), the Lidarr URL/key and the Plex URL/token, and check the three paths:
+   `/config` → `/mnt/user/appdata/vibarr`, `/music` → your music share (`/mnt/user/Music` by default),
+   `/musicvideos` → `/mnt/user/Media/MusicVideos`.
+3. Apply. The Docker tab shows the container as a managed template with the Vibarr icon; toggle **Auto-start**
+   there to have it come up with the array.
+
+The template pins `VIBARR_PUID=99` / `VIBARR_PGID=100`, which is what lets the dropped process write both shares.
+
+### Build it yourself
+
+```bash
+docker build -t vibarr:local .
+docker run --rm -d --name vibarr -p 8484:8484 \
+  -v /your/config:/config -v /your/music:/music -v /your/musicvideos:/musicvideos \
+  -e VIBARR_API_KEY=dev vibarr:local
+```
+
+---
+
+## Configure
+
+Everything is environment-only. Missing integration settings do not stop the service (`/api/health` must work
+for the container healthcheck); the dependent feature reports the problem when used. Invalid values fail fast
+with a message naming every offending variable.
+
+### Essentials
+
+| Variable | Default | Notes |
+|---|---|---|
+| `VIBARR_API_KEY` | — | **required**; `X-Api-Key` for `/api/*` and `/metrics`. Empty ⇒ those routes answer 503 |
+| `VIBARR_UI_PASSWORD` | `""` | HTTP Basic user `vibarr` on `/ui/*`; empty = open to your LAN |
+| `VIBARR_LIDARR_URL` | `""` | e.g. `http://lidarr.example.test:8686/api/v1` |
+| `VIBARR_LIDARR_API_KEY` | `""` | Lidarr → Settings → General |
+| `VIBARR_PLEX_URL` | `""` | e.g. `http://plex.example.test:32400` |
+| `VIBARR_PLEX_TOKEN` | `""` | Plex → Settings → Troubleshooting → Get token |
+| `VIBARR_PLEX_SECTION_ID` | `0` | `0` discovers your artist-type (music) section automatically |
+| `VIBARR_PLEX_REFRESH` | `auto` | `auto` scans + refreshes after every batch; `never` = files only |
+| `VIBARR_MUSIC_DIR` | `/music` | container path of the music share (path parity with Lidarr) |
+| `VIBARR_MUSICVIDEOS_DIR` | `/musicvideos` | container path of the music-video share |
+| `VIBARR_OUTPUT_MODE` | `inline` | `inline`, `global`, or `symlink` |
+| `VIBARR_PUID` / `VIBARR_PGID` | `1000:1000` | uid/gid the service drops to (Unraid: `99:100`) |
+| `VIBARR_DB_PATH` | `/config/vibarr.db` | every other piece of state lives beside it |
+| `VIBARR_TIMEZONE` | `Etc/UTC` | scheduler timezone (IANA name) |
+| `VIBARR_PORT` | `8484` | listen port |
+
+### Downloads and pacing
+
+| Variable | Default | Notes |
+|---|---|---|
+| `VIBARR_CONCURRENCY` | `2` | concurrent yt-dlp processes (1–4) |
+| `VIBARR_MAX_DOWNLOADS_PER_HOUR` | `20` | rolling hourly cap |
+| `VIBARR_MAX_HEIGHT` | `1080` | quality cap in the format selector |
+| `VIBARR_SWEEP_CRON` | `30 3 * * *` | nightly sweep (crontab, five fields) |
+| `VIBARR_QUIET_HOURS` | `""` | `HH:MM-HH:MM` pauses downloads inside the window |
+| `VIBARR_BACKFILL_DEPTH` | `30` | newest N channel uploads considered per artist |
+| `VIBARR_COOKIES_FILE` | `""` | read-only cookie jar; copied writable per job, never logged |
+| `VIBARR_YTDLP_BIN` | `yt-dlp` | `<config>/tools/bin/yt-dlp` wins when present |
+| `VIBARR_DRAIN_TIMEOUT_S` | `300` | SIGTERM grace period for in-flight downloads |
+
+### Discovery and scoring
+
+| Variable | Default | Notes |
+|---|---|---|
+| `VIBARR_ARTIST_SOURCE` | `lidarr` | `lidarr`, `plex`, or `both` |
+| `VIBARR_CHANNEL_SEARCH` | `true` | search fallback; results need approval before they can auto-accept |
+| `VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS` | `true` | inline mode has nothing to attach to otherwise |
+| `VIBARR_SCORE_AUTO_ACCEPT` | `80` | score at or above ⇒ auto-accepted |
+| `VIBARR_SCORE_REVIEW_MIN` | `50` | at or above ⇒ review queue; below ⇒ rejected |
+| `VIBARR_SCORE_W_*` | see `.env.example` | individual signal weights |
+| `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
+| `VIBARR_DURATION_TOLERANCE_S` | `25` | hard duration ceiling for a match |
+| `VIBARR_WRITE_NFO` | `true` | Kodi-style musicvideo NFO + artwork beside each file |
+| `VIBARR_IMVDB_ENABLED` / `VIBARR_IMVDB_KEY` / `VIBARR_IMVDB_ENTITY_CSV` | off | optional secondary source; search API is retired |
+
+### Ops
+
+| Variable | Default | Notes |
+|---|---|---|
+| `VIBARR_NOTIFY_URL` | `""` | ntfy topic or webhook URL; empty = notifications off |
+| `VIBARR_DISK_WARN_PCT` | `10` | free-space warning threshold |
+| `VIBARR_PLEX_REFRESH_ARTIST_DEBOUNCE_S` | `600` | at most one scan+refresh per artist |
+| `VIBARR_PLEX_REFRESH_LIBRARY_DEBOUNCE_S` | `3600` | at most one library-wide listing/scan |
+| `VIBARR_LOG_LEVEL` | `INFO` | JSON logs on stdout |
+
+[`.env.example`](.env.example) is the complete, commented list.
+
+---
+
+## Plex setup
+
+Plex finds music videos in exactly two places, and Vibarr supports both. Full detail — including the six
+filename tokens and the refresh requirement — is in [`docs/plex-integration.md`](docs/plex-integration.md).
+
+### Inline (default)
+
+Videos land **beside the matching track**, named after it:
+
+```
+Music/Artist/Album (2010)/Artist - Album - 01 - Title.mp4        ← your audio
+Music/Artist/Album (2010)/Artist - Album - 01 - Title - Title-video.mp4
+```
+
+No Plex setting is needed: the artist's album already exists, and Plex picks the video up on a refresh.
+`Artist videos must be in a directory that contains at least one music track for the artist` — which inline
+mode guarantees, because the track is what the name is taken from.
+
+### Global (read-only music shares)
+
+Videos go to the music-video share instead:
+
+```
+MusicVideos/Artist/Artist - Title-video.mp4
+```
+
+Set **Settings → Server → Extras → Global music video path** to that folder in Plex, and leave `VIBARR_MUSIC_DIR`
+alone. Use this when Lidarr's music share is not writable by the Vibarr user.
+
+### After the first run
+
+Both modes need a **refresh**, not just a scan: a scan alone does not attach a new local video to an existing
+artist. Vibarr does both, per completed batch:
+
+1. `GET /library/sections/{id}/refresh?path=<artist directory>` — partial scan,
+2. `PUT /library/metadata/{ratingKey}/refresh` — the artist item refresh.
+
+Debounced to one per artist per 10 minutes and one library-wide operation per hour, so a large sweep does not
+hammer Plex. Failures are shown on **/ui/settings** and recorded as `plex_refresh` audit rows; they never stop a
+download batch. You can trigger a pass by hand with **Settings → Refresh Plex now** or
+`POST /api/plex/refresh`.
+
+---
+
+## First run
+
+1. **Start the container** and open `http://your-host:8484/ui/artists`.
+2. **Import artists.** On first boot, or any time later: `docker exec vibarr python -m vibarr.cli sync-artists`
+   (or wait for the six-hourly refresh). The artist grid shows every connected artist and its counts:
+   `found / downloaded / unlinked / failed`.
+3. **Resolve channels.** `docker exec vibarr python -m vibarr.cli resolve-channels`. Verified official channels
+   are seeded from Lidarr links and MusicBrainz; anything found by search stays `inferred` and needs your
+   approval in the grid (its candidates can never auto-accept before you approve it).
+4. **Discover.** `docker exec vibarr python -m vibarr.cli discover` (optionally `--artist-id N`). Candidates are
+   scored; auto-accepted ones go straight to the download queue, the middle band waits in
+   **/ui/review**, and rejects are logged with their signals.
+5. **Review.** Approve or reject in `/ui/review`; high-scoring picks show the whole score breakdown so a wrong
+   call is visible before anything is downloaded.
+6. **Preview.** Open **/ui/dryrun**: every pending video with the exact filename and absolute path for
+   `inline`, `global` and `symlink`. Nothing is written by this page — it is the safety check before a sweep.
+7. **Download.** `docker exec vibarr python -m vibarr.cli sweep` (or wait for `VIBARR_SWEEP_CRON`). The run
+   prints `N new, M changed`; running it again with nothing to do prints `0 new, 0 changed`.
+8. **Refresh Plex** — automatic after each batch when `VIBARR_PLEX_REFRESH=auto`.
+
+Every file Vibarr writes is recorded as a `file_placed` audit row carrying the naming inputs (mode, track
+prefix, song title, token, final path). Nothing outside the music-video tree is ever deleted; the only file
+removed from a library directory is the `.part` of a Vibarr placement and a video Vibarr itself placed (on a
+relink you asked for).
+
+---
+
+## API
+
+All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
+
+| Route | What it does |
+|---|---|
+| `GET /api/health` | liveness + version + db + yt-dlp version |
+| `GET /api/artists` | artists with counts, channels, per-artist settings |
+| `GET/POST /api/artists/{id}/channels` | list, add, override or approve channels |
+| `POST /api/artists/{id}/sync` | queue a track refresh for one artist |
+| `POST /api/artists/{id}/dry-run` | exact target path + filename for every pending video, every mode |
+| `GET /api/videos` | videos with `video_id`, `track_match`, `match_confidence`, status, score signals |
+| `POST /api/videos/{id}/approve` · `/reject` · `/relink` | review decisions and track linking |
+| `GET /api/queue` · `POST …/pause` `…/resume` `…/{id}/retry` `…/{id}/cancel` | the download queue |
+| `POST /api/plex/refresh` | queue one Plex scan + refresh pass |
+| `GET /api/plex/status` | refresh configuration, debounce windows, recent failures |
+| `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
+| `GET /metrics` | Prometheus exposition (also key-protected) |
+
+`/ui/*` serves the same data: `artists`, `review`, `videos`, `jobs`, `dryrun`, `settings`.
+
+---
+
+## Operations
+
+[`docs/operations.md`](docs/operations.md) covers cookies and bot checks, geo-blocks, disk budgeting
+(~80–120 MB per 1080p four-minute video; warn below `VIBARR_DISK_WARN_PCT`, default 10 % free), the notification
+set, and what `/metrics` exposes.
+[`docs/troubleshooting.md`](docs/troubleshooting.md) goes through every failure class and the Plex/path cases.
 
 ## Develop
 
@@ -40,13 +269,13 @@ pip install -e ".[dev]"
 ruff check . && ruff format --check .
 mypy --strict vibarr
 pytest -q
-# any non-empty value works locally; use a real key anywhere else
-VIBARR_API_KEY=dev python -m vibarr.cli serve
+VIBARR_API_KEY=dev VIBARR_DB_PATH=/tmp/vibarr.db python -m vibarr.cli serve
 ```
 
-Python 3.12+. SQLite lives at `VIBARR_DB_PATH` (default `/config/vibarr.db`) and migrations run at start-up.
-Layout: `vibarr/api` (FastAPI), `vibarr/config.py` (the one env entry point), `vibarr/db.py` + `vibarr/migrations`
-(forward-only SQL), `vibarr/storage.py` (atomic `.part` writes) and `vibarr/cli.py` (subcommands).
+Python 3.12+. Tests never touch the network: every adapter has a replayable fixture and an autouse guard fails
+the run if a socket opens. Layout: `vibarr/adapters` (one per external service), `vibarr/download.py` (engine),
+`vibarr/naming.py` (Plex-legal names), `vibarr/storage.py` (atomic writes), `vibarr/plex_refresh.py`,
+`vibarr/notify.py`, `vibarr/api` + `vibarr/ui` (HTTP), `vibarr/cli.py` (subcommands).
 
 ## Licence
 

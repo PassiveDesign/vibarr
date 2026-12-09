@@ -221,6 +221,7 @@ class SweepReport:
     already: int = 0
     archived: int = 0
     failed: Counter[str] = field(default_factory=Counter)
+    failed_artists: dict[int, str] = field(default_factory=dict)
     paused: bool = False
     quiet_hours: bool = False
     rate_limited: bool = False
@@ -238,6 +239,7 @@ class SweepReport:
             "already": self.already,
             "archived": self.archived,
             "failed": dict(self.failed),
+            "failed_artists": {str(key): value for key, value in self.failed_artists.items()},
             "paused": self.paused,
             "quiet_hours": self.quiet_hours,
             "rate_limited": self.rate_limited,
@@ -502,9 +504,16 @@ class TargetPlan:
     unlinked: bool = False
 
 
-def resolve_target(settings: Settings, video: VideoRecord) -> TargetPlan:
-    """Decide the target directory + filename for ``video`` under the configured mode."""
-    mode = str(settings.output_mode)
+def resolve_target(
+    settings: Settings, video: VideoRecord, *, mode_override: str | None = None
+) -> TargetPlan:
+    """Decide the target directory + filename for ``video`` under the configured mode.
+
+    ``mode_override`` lets the dry-run page ask the *same* function what the other modes
+    would produce, so the preview and the writer can never drift apart.
+    """
+    mode = mode_override or str(settings.output_mode)
+
     track_dir, track_reason = _track_directory(settings, video)
     artist_dir = settings.musicvideos_dir / (naming.sanitise(video.artist_name) or "Unknown")
     global_name = naming.global_filename(video.artist_name, video.song, video.content_type)
@@ -561,6 +570,114 @@ def _track_directory(settings: Settings, video: VideoRecord) -> tuple[Path | Non
     if not os.access(directory, os.W_OK):
         return None, "album_dir_not_writable"
     return directory, None
+
+
+# --------------------------------------------------------------------------- dry run
+
+#: Every placement mode the dry-run page previews (plan §0.7).
+PLACEMENT_MODES: Final[tuple[str, ...]] = ("inline", "global", "symlink")
+
+
+@dataclass(frozen=True, slots=True)
+class DryRunPlan:
+    """One mode's answer for one video: exactly what the writer would produce."""
+
+    mode: str
+    directory: str
+    filename: str
+    absolute_path: str
+    token: str
+    unlinked: bool = False
+    fallback_reason: str | None = None
+    link_path: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        """JSON-ready shape for the API and the UI table."""
+        return {
+            "mode": self.mode,
+            "directory": self.directory,
+            "filename": self.filename,
+            "absolute_path": self.absolute_path,
+            "token": self.token,
+            "unlinked": self.unlinked,
+            "fallback_reason": self.fallback_reason,
+            "link_path": self.link_path,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DryRunEntry:
+    """One pending video with its plan for every mode — nothing is written."""
+
+    video_id: str
+    artist_id: int
+    artist_name: str
+    title: str
+    song_title: str
+    content_type: str
+    track_ref_id: int | None
+    track_title: str | None
+    plans: dict[str, DryRunPlan]
+
+    def as_dict(self) -> dict[str, object]:
+        """JSON-ready shape; ``plans`` is keyed by mode."""
+        return {
+            "video_id": self.video_id,
+            "artist_id": self.artist_id,
+            "artist": self.artist_name,
+            "title": self.title,
+            "song_title": self.song_title,
+            "content_type": self.content_type,
+            "track_ref_id": self.track_ref_id,
+            "track_title": self.track_title,
+            "track_match": self.track_ref_id is not None,
+            "plans": {mode: plan.as_dict() for mode, plan in self.plans.items()},
+        }
+
+
+def dry_run(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    artist_ids: Sequence[int] | None = None,
+    modes: Sequence[str] = PLACEMENT_MODES,
+    limit: int | None = 200,
+) -> tuple[DryRunEntry, ...]:
+    """The exact target filename and absolute path for every pending video, per mode.
+
+    This is the safety surface: it runs the *same* :func:`resolve_target` the writer runs,
+    with the mode forced, so a preview can never disagree with a placement.  It touches no
+    file — :func:`resolve_target` only reads paths and permissions.
+    """
+    entries: list[DryRunEntry] = []
+    for video in downloadable_videos(conn, artist_ids=artist_ids, limit=limit):
+        plans: dict[str, DryRunPlan] = {}
+        for mode in modes:
+            plan = resolve_target(settings, video, mode_override=mode)
+            plans[mode] = DryRunPlan(
+                mode=plan.mode,
+                directory=str(plan.directory),
+                filename=plan.filename,
+                absolute_path=str(plan.directory / plan.filename),
+                token=naming.token_for(video.content_type),
+                unlinked=plan.unlinked,
+                fallback_reason=plan.fallback_reason,
+                link_path=str(plan.link_path) if plan.link_path is not None else None,
+            )
+        entries.append(
+            DryRunEntry(
+                video_id=video.video_id,
+                artist_id=video.artist_id,
+                artist_name=video.artist_name,
+                title=video.title,
+                song_title=video.song,
+                content_type=str(video.content_type),
+                track_ref_id=video.track_ref_id,
+                track_title=video.track_title,
+                plans=plans,
+            )
+        )
+    return tuple(entries)
 
 
 # --------------------------------------------------------------------------- engine
@@ -1279,6 +1396,9 @@ def sweep(
     queue: deque[str] = deque(video.video_id for video in to_fetch)
     counts: Counter[str] = Counter()
     failures: Counter[str] = Counter()
+    failed_artists: dict[int, str] = {}
+    touched_artists: set[int] = set()
+    artist_by_video = {video.video_id: video.artist_id for video in to_fetch}
     paused_flag = quiet = rate_limited = False
 
     while queue:
@@ -1310,8 +1430,14 @@ def sweep(
             for future in futures:
                 outcome = future.result()
                 counts[outcome.outcome] += 1
+                artist_id = artist_by_video.get(outcome.video_id)
                 if outcome.outcome == "failed":
-                    failures[outcome.error_class or "unknown"] += 1
+                    error_class = outcome.error_class or "unknown"
+                    failures[error_class] += 1
+                    if artist_id is not None and artist_id not in failed_artists:
+                        failed_artists[artist_id] = error_class
+                elif outcome.outcome in {"new", "changed"} and artist_id is not None:
+                    touched_artists.add(artist_id)
                 if outcome.video_id in queue:
                     queue.remove(outcome.video_id)
 
@@ -1321,13 +1447,44 @@ def sweep(
         already=already + counts["already"],
         archived=archived + counts["archived"],
         failed=failures,
+        failed_artists=failed_artists,
         paused=paused_flag,
         quiet_hours=quiet,
         rate_limited=rate_limited,
         queued=len(queue),
     )
     logger.info("sweep finished", extra={"event": "sweep_finished", **report.as_dict()})
+    after_batch(settings, conn, report, sorted(touched_artists))
     return report
+
+
+def after_batch(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    report: SweepReport,
+    touched_artist_ids: Sequence[int],
+) -> None:
+    """Plex refresh + notifications for one finished batch (plan §M4.1–§M4.2).
+
+    Both are no-ops when unconfigured, and neither may ever fail the batch: the refresh
+    records its own failures as events, and a notification is best-effort.
+    """
+    from vibarr import notify, plex_refresh
+
+    if report.new or report.changed:
+        plex_refresh.refresh_after_batch(settings, conn, touched_artist_ids)
+    notify.after_sweep(
+        settings,
+        conn,
+        notify.SweepFacts(
+            new=report.new,
+            changed=report.changed,
+            failed=dict(report.failed),
+            failed_artists=dict(report.failed_artists),
+            paused=report.paused,
+            rate_limited=report.rate_limited,
+        ),
+    )
 
 
 def placed_count(conn: sqlite3.Connection, *, artist_ids: Sequence[int] | None = None) -> int:
@@ -1430,6 +1587,30 @@ class DownloadPool(threading.Thread):
     def _discard(self, future: Future[DownloadOutcome]) -> None:
         with self._lock:
             self._futures.discard(future)
+        try:
+            outcome = future.result()
+        except Exception:  # noqa: BLE001 - the job row already recorded the failure
+            return
+        if outcome.outcome in {"new", "changed"}:
+            self._request_plex_refresh()
+
+    def _request_plex_refresh(self) -> None:
+        """Ask the worker for one debounced refresh pass after a successful placement."""
+        from vibarr import plex_refresh
+
+        if not plex_refresh.enabled(self._settings):
+            return
+        try:
+            conn = db.connect(self._settings.db_path)
+        except sqlite3.Error:
+            logger.exception("could not queue a plex refresh", extra={"event": "pool_error"})
+            return
+        try:
+            worker.enqueue_if_absent(conn, "plex_refresh")
+        except sqlite3.Error:
+            logger.exception("could not queue a plex refresh", extra={"event": "pool_error"})
+        finally:
+            conn.close()
 
     def _pending(self) -> int:
         with self._lock:

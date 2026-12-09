@@ -1,0 +1,163 @@
+# Operations
+
+Day-to-day running: cookies and bot checks, geo-blocks, disk budgeting, notifications, metrics, backups and the
+scheduled jobs.
+
+---
+
+## 1. The jobs
+
+| When | What | Where it comes from |
+|---|---|---|
+| every 6 h | `sync_artists` — re-import artists and tracks, seed channels for anyone unresolved | `ArtistRefreshScheduler` |
+| `VIBARR_SWEEP_CRON` (default 03:30) | enqueue one `download` job per approved, unplaced video | `NightlySweepScheduler` |
+| continuously | the worker drains the queue; the download pool runs `VIBARR_CONCURRENCY` yt-dlp processes | `Worker`, `DownloadPool` |
+| after each batch | Plex partial scan + artist metadata refresh (debounced) | `plex_refresh` |
+| after each batch | at most four notifications | `notify` |
+
+The CLI runs the same code by hand: `sync-artists`, `resolve-channels`, `discover`, `sweep`, `upgrade-ytdlp`,
+`migrate`, `version`. Useful for a first run and for debugging, since each prints one JSON line.
+
+Pause without stopping the container: **/ui/jobs → Pause** (or `POST /api/queue/pause`). In-flight downloads
+finish; nothing new is claimed. A `SIGTERM` (container stop) drains for `VIBARR_DRAIN_TIMEOUT_S` (default 300 s),
+then terminates; the interrupted download's `.part` stays in `<musicvideos>/.staging/<video_id>/` and resumes on
+the next start.
+
+---
+
+## 2. Cookies and bot checks
+
+YouTube increasingly answers automated clients with "confirm you're not a bot". Vibarr classifies that as
+`bot_check`, **does not retry it** (retrying makes it worse), records it against the video and — if
+notifications are on — tells you once per hour to mount a cookie jar.
+
+To provide cookies:
+
+1. Export cookies for `youtube.com` in Netscape format (`cookies.txt`) from a browser you use normally.
+2. Mount it read-only: `-v /your/cookies:/cookies:ro` and set `VIBARR_COOKIES_FILE=/cookies/cookies.txt`.
+3. Nothing else. At the start of every download job Vibarr copies that file to
+   `<config>/cookies/session.txt` (mode `0600`) and passes **the copy** to yt-dlp, because yt-dlp writes the jar
+   back to the file it reads — a read-only mount would fail. Neither path is ever logged.
+
+Retry a dead job once the cookies are in place: **/ui/jobs → Retry**, or `POST /api/queue/{job_id}/retry`
+(grants exactly one more attempt).
+
+Cookies expire. When bot checks come back, re-export. Cookies are personal credentials: keep the file out of the
+repository, out of screenshots and out of the notification payloads (Vibarr never puts them there).
+
+---
+
+## 3. Geo-blocks and other failure classes
+
+| Class | Meaning | What to do |
+|---|---|---|
+| `geo_blocked` | the upload is not available from your network's country | nothing to fix; the video is skipped and retried only if you retry the job. A VPN changes the picture only if the whole container uses it |
+| `members_only` | channel members only | cannot be fetched without a membership cookie; leave it failed |
+| `removed` | the video is gone or private | permanently unrecoverable; reject the video in the UI |
+| `age_gated` | sign-in required to watch | cookies from a signed-in session usually fix it |
+| `bot_check` | automated client challenge | see §2; never retried automatically |
+| `no_stream` | no H.264/AAC stream the selector accepts | the file is not transcoded by design (a non-goal); the video is reported, not faked |
+
+Each class has its own counter on `/metrics` (`vibarr_download_failures_total{error_class=...}`) so a rising
+class is visible without reading logs.
+
+---
+
+## 4. Disk maths
+
+A 1080p music video of about four minutes is **80–120 MB** as H.264/AAC MP4. Budget accordingly:
+
+| Videos | Approximate space |
+|---|---|
+| 100 | 8–12 GB |
+| 1 000 | 80–120 GB |
+| 10 000 | 0.8–1.2 TB |
+
+Plus a small per-file overhead for the `.nfo` and `<stem>-thumb.jpg` sidecars (tens of kilobytes), and the
+staging copy of anything currently downloading (the file exists twice for a few seconds).
+
+Vibarr warns when free space on the music-video filesystem drops below `VIBARR_DISK_WARN_PCT` (default **10 %**)
+— checked on every sweep, notified at most once a day. Below that threshold, place new videos somewhere else or
+grow the share; a full share during a download leaves a resumable `.part`, not a truncated file.
+
+Free-space check by hand:
+
+```bash
+df -h /mnt/user/Media/MusicVideos       # or whatever your music-video share is
+```
+
+Cleanup rules Vibarr applies at every start and sweep:
+
+- orphaned `*.part` files in the music and music-video trees are removed (they are ours by construction);
+- `.staging/<video_id>/` entries older than 7 days are removed;
+- nothing else is ever deleted. A file Vibarr placed is only removed when *you* relink it.
+
+---
+
+## 5. Notifications
+
+Exactly four, all off until `VIBARR_NOTIFY_URL` is set. The body is plain text; the `Title:` and `Tags:` headers
+are what ntfy reads (a generic webhook consumer can ignore them).
+
+| Kind | When | Debounce |
+|---|---|---|
+| `batch_finished` | a sweep finished (counts, failures, pauses) | one per sweep |
+| `artist_first_failure` | an artist's download failed | once per 24 h, or immediately if the failure class changes |
+| `bot_check_detected` | a bot check was hit | once per hour |
+| `disk_below_threshold` | free space under `VIBARR_DISK_WARN_PCT` | once per day |
+
+ntfy example: `VIBARR_NOTIFY_URL=http://ntfy.example.test/vibarr-topic`. The URL carries your topic — it is
+never logged and never placed in a payload.
+
+---
+
+## 6. Metrics
+
+`GET /metrics` needs `X-Api-Key`. Everything is computed from the local database; nothing is pushed anywhere
+(telemetry is an explicit non-goal). The series:
+
+```
+vibarr_up
+vibarr_artists_total
+vibarr_videos_total{status="discovered|queued|downloading|downloaded|unlinked|failed|skipped|rejected"}
+vibarr_candidates_total{status="pending|auto|approved|rejected"}
+vibarr_downloads_total
+vibarr_download_failures_total{error_class="bot_check|geo_blocked|members_only|removed|age_gated|no_stream|unknown"}
+vibarr_queue_depth
+vibarr_plex_refresh_total
+vibarr_plex_refresh_failures_total
+vibarr_jobs_total{state="queued|running|done|failed|cancelled|dead"}
+vibarr_last_successful_sweep_timestamp_seconds
+```
+
+Labels are a fixed vocabulary — never an artist name, path or video title, so scraping does not leak your
+library anywhere.
+
+```bash
+curl -s -H "X-Api-Key: $VIBARR_API_KEY" localhost:8484/metrics | grep vibarr_download
+```
+
+---
+
+## 7. Backup and upgrade
+
+Everything that is not a video lives under `/config` (`VIBARR_DB_PATH`'s parent): the database, the yt-dlp
+download archive, cookie copies, the yt-dlp upgrade venv and logs. Back that directory up and you have the whole
+state; the videos themselves are in the music/video shares.
+
+Upgrading the container: pull the new image and restart. Migrations are forward-only and idempotent, and run at
+start-up. There is no down-migration; a rollback to an older image means restoring `/config` from the backup
+taken before the upgrade.
+
+Upgrading yt-dlp without rebuilding the image (YouTube changes often):
+
+```bash
+docker exec vibarr python -m vibarr.cli upgrade-ytdlp            # latest
+docker exec vibarr python -m vibarr.cli upgrade-ytdlp --version 2026.12.06
+```
+
+It installs under `<config>/tools` and takes effect on the next download; the version used for each download is
+recorded on the video row, so a regression is attributable.
+
+Restarting mid-queue is safe: jobs are re-queued, staging files resume, and the archive prevents a second
+download of a file that already landed.

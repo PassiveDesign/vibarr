@@ -1,0 +1,122 @@
+# Troubleshooting
+
+Start with the structured logs (stdout, JSON, one line per event, every line carries a `job_id`) and the audit
+table: `/ui/settings`, `/ui/jobs` and `/ui/videos` show what the log says, without `jq`.
+
+```bash
+docker logs vibarr --since 1h | grep '"level": "ERROR"'
+docker exec vibarr python -m vibarr.cli version
+curl -fsS localhost:8484/api/health
+```
+
+`/api/health` reports `db` and the resolved `yt-dlp` version; if it says `ytdlp: missing`, every download job
+will fail with a clear error.
+
+---
+
+## Startup and configuration
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Container exits immediately | invalid `VIBARR_*` value | the error lists every offending variable (`VIBARR_CONCURRENCY: must be 1–4`) |
+| `/api/*` answers 503 | `VIBARR_API_KEY` is empty | set it — the image ships without one so `/api/health` still answers for the healthcheck |
+| `/api/*` answers 401 | wrong or missing `X-Api-Key` | send the header; `/metrics` needs it too |
+| `/ui/*` answers 401 | `VIBARR_UI_PASSWORD` is set | log in as user `vibarr` |
+| Permission denied writing `/music` | the dropped uid cannot write the share | set `VIBARR_PUID`/`VIBARR_PGID` to the owner of the share (Unraid: `99:100`) |
+| `no artist source configured` | neither Lidarr nor Plex is configured | set `VIBARR_LIDARR_URL` + `VIBARR_LIDARR_API_KEY` |
+
+---
+
+## Import and channels
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No artists at all | sync not run yet, or Lidarr unreachable | `docker exec vibarr python -m vibarr.cli sync-artists` and read the JSON line |
+| Artist shows `0 found` and `enabled: off` | no track files, and inline mode has nothing to attach to | import the album's tracks in Lidarr first, or switch to `global` mode |
+| Artist has no verified channel | no YouTube link in Lidarr, none in MusicBrainz, and search is off or inconclusive | add the channel by hand in `/ui/artists` (override wins over every seed) |
+| Candidates never auto-accept for one artist | its best channel is `inferred` (found by search) | approve the channel in `/ui/artists`; until you do, its candidates are forced into review |
+| `path_parity` event | Lidarr reports a track path that is not under `VIBARR_MUSIC_DIR` | mount the music share at exactly the path Lidarr uses; the artist's inline placements fail loudly instead of producing wrong names |
+
+---
+
+## Discovery
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `discover` finds nothing | YouTube Music returned nothing for the channel, channel enumeration empty, search off | check `channel_id` on the artist; try `VIBARR_CHANNEL_SEARCH=true` |
+| Everything lands in review | the auto-accept band is unreachable with the current weights, or the channel role is weak | the score breakdown in `/ui/review` shows exactly which signals paid out; weights are env-tunable |
+| Wrong videos accepted | scoring mis-calibrated for your library | raise `VIBARR_SCORE_AUTO_ACCEPT`, lower `VIBARR_SCORE_KEYWORD_PENALTY` hits, or reject and tune `VIBARR_SCORE_W_*` |
+| `ytmusicapi` failures | YouTube Music throttles automated clients | discovery is cached per sweep; re-run later. Channel enumeration and search are independent fallbacks |
+
+---
+
+## Downloads
+
+| Symptom | Error class | Fix |
+|---|---|---|
+| Job dead, message says "bot check" | `bot_check` | mount cookies (§2 of operations) then **Retry**. Never retried automatically |
+| Job failed repeatedly | `geo_blocked` | the upload is not available in your region |
+| Job failed | `members_only` | needs a members cookie; otherwise give up on that video |
+| Job failed | `removed` | the video is gone; reject it |
+| Job failed | `age_gated` | cookies from a signed-in session |
+| Job failed | `no_stream` | no H.264/AAC stream to fetch; Vibarr does not transcode |
+| Downloads stop with `rate limited` | hourly cap reached | `VIBARR_MAX_DOWNLOADS_PER_HOUR`, or wait |
+| Downloads stop during the night | `VIBARR_QUIET_HOURS` window | expected |
+| Second sweep re-downloads something | the placed file is gone or was moved by hand | restore it, or reset the row's `path`; the yt-dlp archive still prevents a re-download when the staging entry is intact |
+| Files appear with `-video.mp4.part` | a crash mid-placement | next start removes orphaned `.part` files |
+
+A dead job keeps its `error` and `attempts`. `Retry` grants exactly one more attempt; if it fails again the job is
+dead again — that is deliberate, so a permanently broken video cannot loop.
+
+---
+
+## Files and naming
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Two `-video.mp4` names differ from what you expected | the track is `unlinked` and the video used the global name | relink it in `/ui/videos`; the file moves under the atomic rule and both paths are logged |
+| Name is truncated | 200-character cap: only the descriptive part is cut, the track prefix and token never are | nothing to fix |
+| Non-ASCII characters mangled | `sanitise()` strips only the seven Windows-reserved characters (`/ : * ? " < >` and the pipe) and collapses whitespace; the rest is preserved | check the filesystem encoding of the share |
+| A video is nested under the wrong album | the matched track belongs to a different album | relink to the right track |
+
+The dry-run page (`/ui/dryrun`) prints the exact filename and absolute path for every pending video in every
+mode. If a sweep would do something surprising, look there first — it cannot disagree with the writer, because
+both call the same function.
+
+---
+
+## Plex
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Banner on `/ui/settings` says Plex refresh is failing | the scan or the item refresh raised | check `VIBARR_PLEX_URL`/`VIBARR_PLEX_TOKEN`, then **Settings → Refresh Plex now** |
+| Nothing refreshed at all | `VIBARR_PLEX_REFRESH=never` or URL/token missing | set them; `auto` is the default |
+| Refresh runs but the video does not appear | often metadata caching: Plex has not rescanned that artist yet | wait for the debounce (10 min), or refresh the artist's metadata in Plex by hand |
+| Videos do not appear in global mode | Plex's *Global music video path* is unset | set it in Plex → Settings → Server → Extras |
+| Inline video ignored | file is not beside a track of that artist, or the prefix is not the exact track stem | check the filename against the track's; relink if the track changed |
+| `artist_not_in_plex` in the refresh event | the artist is not in the Plex library yet | add/scan the artist in Plex; Vibarr cannot refresh an artist Plex does not know |
+| `no_artist_directory` in the refresh event | no path Vibarr could name for the partial scan | falls back to one library-wide scan per hour — expected in a pure global-mode layout |
+
+Plex's own client evidence (the video present with the right title, and direct play) has to be checked in Plex or
+on a client; the API cannot prove playback. `docs/plex-integration.md` §4 has the checks.
+
+---
+
+## Notifications and metrics
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No notifications | `VIBARR_NOTIFY_URL` empty | set it; notifications are off by default |
+| Notification arrives but repeats daily | by design: `artist_first_failure` re-notifies after 24 h if the class is unchanged | fix the underlying failure |
+| `/metrics` 401/503 | missing/empty `VIBARR_API_KEY` | same rule as `/api/*` |
+| Counters look stale | the exposition is a live read of the database; a value only moves when the row moves | check `/api/stats` for the same numbers |
+
+---
+
+## When in doubt
+
+1. `curl -fsS localhost:8484/api/health` — service, database, yt-dlp.
+2. `/ui/settings` — queue state, next sweep, Plex health, disk threshold.
+3. `/ui/jobs` — every download job with its attempts and last error.
+4. The `event` table is the audit trail: every placement, removal, relink, rejected candidate and Plex refresh
+   with its inputs. `docker logs` shows the same information with `job_id`.

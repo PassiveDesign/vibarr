@@ -14,9 +14,22 @@
         <a href="/ui/review">Review</a>
         <a href="/ui/videos">Videos</a>
         <a href="/ui/jobs">Jobs</a>
+        <a href="/ui/dryrun">Dry run</a>
+        <a href="/ui/settings">Settings</a>
       </nav>
       <span class="tagline">artist-first music-video archiver</span>
     </header>
+    {% if plex_banner %}
+      <div class="banner error">
+        <strong>Plex refresh is failing.</strong>
+        {% for failure in plex_banner %}
+          <span class="banner-item">
+            {{ failure.artist or failure.artist_id }}: {{ failure.error }} ({{ failure.ts }})
+          </span>
+        {% endfor %}
+        <a href="/ui/settings">Details</a>
+      </div>
+    {% endif %}
     <main>
       {% block content %}{% endblock %}
     </main>

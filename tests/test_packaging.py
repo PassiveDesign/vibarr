@@ -1,0 +1,135 @@
+"""Packaging: the Unraid template, the compose file, the icon and the docs.
+
+The template cannot be installed on a live Unraid box from CI, so what *can* be checked is
+checked: the XML parses, every mandated field is present, every ``VIBARR_*`` variable it
+sets is accepted by :func:`vibarr.config.load_settings`, and the icon is a real 256×256 PNG.
+"""
+
+from __future__ import annotations
+
+import struct
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from vibarr.config import Settings, load_settings
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = ROOT / "unraid" / "vibarr.xml"
+
+
+def _template() -> ET.Element:
+    return ET.parse(TEMPLATE).getroot()
+
+
+def test_template_is_a_v2_container_with_the_mandated_identity() -> None:
+    root = _template()
+    assert root.tag == "Container"
+    assert root.get("version") == "2"
+    assert root.findtext("Name") == "vibarr"
+    assert root.findtext("Repository") == "ghcr.io/passivedesign/vibarr:latest"
+    assert (
+        root.findtext("Registry") == "https://github.com/passivedesign/vibarr/pkgs/container/vibarr"
+    )
+    assert root.findtext("Privileged") == "false"
+    assert root.findtext("Support") or root.findtext("Project")
+
+
+def test_template_mounts_and_port() -> None:
+    configs = {config.get("Target"): config for config in _template().findall("Config")}
+    expected = {
+        "/config": "/mnt/user/appdata/vibarr",
+        "/music": "/mnt/user/Music",
+        "/musicvideos": "/mnt/user/Media/MusicVideos",
+    }
+    for target, default in expected.items():
+        assert target in configs, target
+        assert configs[target].get("Type") == "Path"
+        assert configs[target].get("Default") == default
+        assert configs[target].get("Mode") in {"rw", "ro"}
+
+    port = configs["8484"]
+    assert port.get("Type") == "Port"
+    assert port.get("Default") == "8484"
+    assert port.get("Mode") == "tcp"
+
+    # The optional cookie mount must not be required, or the template cannot be applied as-is.
+    assert configs["/cookies"].get("Required") == "false"
+
+
+def test_template_pins_the_unraid_ownership_ids() -> None:
+    configs = {config.get("Target"): config for config in _template().findall("Config")}
+    assert configs["VIBARR_PUID"].get("Default") == "99"
+    assert configs["VIBARR_PGID"].get("Default") == "100"
+
+
+def test_template_declares_the_three_unraid_labels() -> None:
+    labels = {
+        variable.findtext("Name"): variable.findtext("Value")
+        for variable in _template().findall("Labels/Variable")
+    }
+    assert labels["net.unraid.docker.managed"] == "dockerman"
+    assert labels["net.unraid.docker.webui"] == "http://[IP]:[PORT:8484]"
+    assert labels["net.unraid.docker.icon"].endswith("/docs/icon.png")
+
+
+def test_template_webui_and_icon_agree_with_the_template_url() -> None:
+    root = _template()
+    assert root.findtext("WebUI") == "http://[IP]:[PORT:8484]/ui/artists"
+    assert root.findtext("TemplateURL").endswith("/unraid/vibarr.xml")
+
+
+def test_every_template_variable_is_one_the_service_accepts() -> None:
+    known = {f"VIBARR_{name.upper()}" for name in Settings.model_fields}
+    targets = [
+        config.get("Target") or ""
+        for config in _template().findall("Config")
+        if config.get("Type") == "Variable"
+    ]
+    unknown = sorted(target for target in targets if target not in known)
+    assert unknown == [], f"template sets variables the service does not read: {unknown}"
+
+    environ = {
+        config.get("Target") or "": config.get("Default") or ""
+        for config in _template().findall("Config")
+        if config.get("Type") == "Variable" and config.get("Default")
+    }
+    environ["VIBARR_API_KEY"] = "template-check"
+    settings = load_settings(environ)
+    assert settings.port == 8484
+    assert settings.puid == 99
+    assert settings.pgid == 100
+    assert str(settings.music_dir) == "/music"
+    assert str(settings.musicvideos_dir) == "/musicvideos"
+
+
+def test_icon_is_a_256_square_png() -> None:
+    data = (ROOT / "docs" / "icon.png").read_bytes()
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height = struct.unpack(">II", data[16:24])
+    assert (width, height) == (256, 256)
+
+
+def test_compose_file_wires_the_three_volumes_and_the_port() -> None:
+    text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "ghcr.io/passivedesign/vibarr" in text
+    assert "container_name: vibarr" in text
+    assert '"8484:8484"' in text
+    assert ":/config" in text
+    assert ":/music" in text
+    assert ":/musicvideos" in text
+    assert "env_file: .env" in text
+
+
+def test_docs_and_changelog_ship() -> None:
+    for name in (
+        "README.md",
+        "CHANGELOG.md",
+        "docs/plex-integration.md",
+        "docs/operations.md",
+        "docs/troubleshooting.md",
+        "docs/DECISIONS.md",
+        "unraid/vibarr.xml",
+    ):
+        assert (ROOT / name).is_file(), name
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## [0.1.0]" in changelog

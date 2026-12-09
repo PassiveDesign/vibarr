@@ -237,7 +237,28 @@ def run_download(
     download.download_video(settings, conn, video_id)
 
 
+def run_plex_refresh(
+    settings: Settings, conn: sqlite3.Connection, payload: Mapping[str, object]
+) -> None:
+    """Refresh Plex for a batch: explicit ``artist_ids``, else every artist with a file."""
+    from vibarr import plex_refresh
+
+    raw_ids = payload.get("artist_ids")
+    artist_ids: list[int] | None = None
+    if isinstance(raw_ids, list):
+        artist_ids = [int(value) for value in raw_ids if isinstance(value, int)]
+    else:
+        single = payload.get("artist_id")
+        if isinstance(single, int):
+            artist_ids = [single]
+    report = plex_refresh.refresh_after_batch(settings, conn, artist_ids)
+    summary = report.as_dict()
+    summary.pop("artists", None)
+    logger.info("plex refresh finished", extra={"event": "plex_refresh_job", **summary})
+
+
 def _musicbrainz() -> MusicBrainzAdapter:
+
     from vibarr.adapters.base import HttpJsonTransport
     from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 
@@ -252,6 +273,7 @@ def default_handlers() -> dict[str, Handler]:
         "resolve_channels": run_resolve_channels,
         "discover": run_discover,
         "download": run_download,
+        "plex_refresh": run_plex_refresh,
     }
 
 

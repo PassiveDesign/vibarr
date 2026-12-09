@@ -73,6 +73,30 @@ def test_token_travels_in_header_only() -> None:
     assert "plex-token" not in str(seen[0].url)
 
 
+def test_artists_tolerate_an_empty_title() -> None:
+    """A Plex artist whose metadata was never fetched has title ""; the listing must survive."""
+    payload = {
+        "MediaContainer": {
+            "size": 2,
+            "Metadata": [
+                {"ratingKey": "501", "title": "", "guid": "local://501"},
+                {"ratingKey": "502", "title": "Artist One", "Guid": [{"id": "mbid://x"}]},
+            ],
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    adapter = PlexAdapter("http://plex.example.test:32400", "t", HttpJsonTransport(client=client))
+    artists = adapter.artists(9)
+    assert [(artist.rating_key, artist.name) for artist in artists] == [
+        ("501", ""),
+        ("502", "Artist One"),
+    ]
+
+
 def test_fixture_missing_raises() -> None:
     transport = FixtureTransport(FIXTURES, {"GET /library/sections": "sections.json"})
     adapter = PlexAdapter("http://plex.example.test", "t", transport)

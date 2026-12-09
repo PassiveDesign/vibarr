@@ -14,7 +14,7 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from vibarr import channels, worker
+from vibarr import channels, download, worker
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.channels import UC_RE, parse_youtube_target
 from vibarr.models import ChannelRole
@@ -204,6 +204,26 @@ def sync_artist(request: Request, artist_id: int) -> dict[str, object]:
     _artist_row(conn, artist_id)
     job_id = worker.enqueue(conn, "sync_tracks", {"artist_id": artist_id})
     return {"artist_id": artist_id, "job_id": job_id, "status": "queued"}
+
+
+@router.post("/artists/{artist_id}/dry-run")
+def artist_dry_run(request: Request, artist_id: int) -> dict[str, object]:
+    """Preview every pending video's target path and filename — for every mode.
+
+    The safety surface from plan §M4.3: nothing is written, and the paths come from the
+    same :func:`vibarr.download.resolve_target` the writer calls, so a preview cannot
+    disagree with what the sweep would do.
+    """
+    conn = get_db(request)
+    _artist_row(conn, artist_id)
+    settings = get_settings(request)
+    entries = download.dry_run(settings, conn, artist_ids=[artist_id])
+    return {
+        "artist_id": artist_id,
+        "configured_mode": str(settings.output_mode),
+        "modes": list(download.PLACEMENT_MODES),
+        "videos": [entry.as_dict() for entry in entries],
+    }
 
 
 @router.get("/stats")

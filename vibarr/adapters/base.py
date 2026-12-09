@@ -52,6 +52,20 @@ class JsonTransport(Protocol):
         ...
 
 
+class StatusTransport(Protocol):
+    """Transport for endpoints that answer with a bare status and no JSON body.
+
+    Plex's refresh endpoints (``/refresh``, ``/library/metadata/{key}/refresh``) return an
+    empty or XML body, so parsing JSON would raise.  Only adapters that call them need this.
+    ``method`` exists because the item-level refresh is a ``PUT`` on real servers (see
+    :meth:`vibarr.adapters.plex.PlexAdapter.refresh_metadata`).
+    """
+
+    def request_status(self, url: str, *, method: str, headers: Mapping[str, str]) -> int:
+        """Send ``method`` to ``url`` and return the HTTP status, or raise ``AdapterError``."""
+        ...
+
+
 def is_retryable(exc: BaseException) -> bool:
     """True for transient failures (transport errors, HTTP 429/5xx)."""
     return isinstance(exc, AdapterError) and exc.error_class in RETRYABLE_ERROR_CLASSES
@@ -98,10 +112,10 @@ class HttpJsonTransport:
 
     def _fetch(self, url: str, headers: Mapping[str, str]) -> object:
         if self._client is not None:
-            response = self._request(self._client, url, headers)
+            response = self._request(self._client, url, "GET", headers)
         else:
             with httpx.Client(timeout=self._timeout_s) as client:
-                response = self._request(client, url, headers)
+                response = self._request(client, url, "GET", headers)
         if response.status_code in RETRYABLE_STATUS_CODES or response.status_code >= 500:
             raise AdapterError("http_retryable", f"status {response.status_code}")
         if response.status_code >= 400:
@@ -112,9 +126,11 @@ class HttpJsonTransport:
             raise AdapterError("invalid_json", f"status {response.status_code}") from exc
 
     @staticmethod
-    def _request(client: httpx.Client, url: str, headers: Mapping[str, str]) -> httpx.Response:
+    def _request(
+        client: httpx.Client, url: str, method: str, headers: Mapping[str, str]
+    ) -> httpx.Response:
         try:
-            return client.get(url, headers=dict(headers))
+            return client.request(method, url, headers=dict(headers))
         except httpx.TransportError as exc:
             # Never include the URL or headers: they can carry credentials.
             raise AdapterError("transport", type(exc).__name__) from exc
@@ -134,6 +150,36 @@ class HttpJsonTransport:
             )
             raise
 
+    def request_status(self, url: str, *, method: str, headers: Mapping[str, str]) -> int:
+        """Send ``method`` to ``url`` with retries and return the status (no body parsing).
+
+        Used by the Plex refresh endpoints, which answer with an empty body.
+        """
+        try:
+            return self._retrying(self._fetch_status, url, method, headers)
+        except AdapterError as exc:
+            logger.warning(
+                "adapter request failed",
+                extra={
+                    "event": "adapter_error",
+                    "error_class": exc.error_class,
+                    "url": normalised_url(url),
+                },
+            )
+            raise
+
+    def _fetch_status(self, url: str, method: str, headers: Mapping[str, str]) -> int:
+        if self._client is not None:
+            response = self._request(self._client, url, method, headers)
+        else:
+            with httpx.Client(timeout=self._timeout_s) as client:
+                response = self._request(client, url, method, headers)
+        if response.status_code in RETRYABLE_STATUS_CODES or response.status_code >= 500:
+            raise AdapterError("http_retryable", f"status {response.status_code}")
+        if response.status_code >= 400:
+            raise AdapterError("http_client", f"status {response.status_code}")
+        return response.status_code
+
 
 class FixtureTransport:
     """Replayable transport: ``(method, path?query)`` → hand-written JSON file.
@@ -146,10 +192,30 @@ class FixtureTransport:
         self._directory = directory
         self._routes = dict(routes)
 
+    def request_status(self, url: str, *, method: str, headers: Mapping[str, str]) -> int:
+        """Serve the recorded HTTP status for a status-only fixture (``{"__status__": N}``)."""
+        key = f"{method.upper()} {normalised_url(url)}"
+        get_fallback = f"GET {normalised_url(url)}"
+        if key not in self._routes and get_fallback in self._routes:
+            key = get_fallback
+        payload = self._load(key, headers)
+        if isinstance(payload, dict):
+            recorded = payload.get("__status__")
+            if isinstance(recorded, int):
+                if recorded >= 400:
+                    raise AdapterError(
+                        "http_retryable" if recorded in RETRYABLE_STATUS_CODES else "http_client",
+                        f"status {recorded}",
+                    )
+                return recorded
+        return 200
+
     def get_json(self, url: str, *, headers: Mapping[str, str]) -> object:
         """Serve the recorded fixture for ``url``."""
+        return self._load(f"GET {normalised_url(url)}", headers)
+
+    def _load(self, key: str, headers: Mapping[str, str]) -> object:
         del headers  # fixtures are keyed by method+path only
-        key = f"GET {normalised_url(url)}"
         filename = self._routes.get(key)
         if filename is None:
             raise AdapterError("fixture_missing", key)

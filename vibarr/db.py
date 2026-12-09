@@ -9,6 +9,7 @@ down-migrations.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
@@ -42,6 +43,31 @@ def healthy(conn: sqlite3.Connection) -> bool:
     except sqlite3.Error:
         return False
     return row is not None and int(row[0]) == 1
+
+
+def read_setting(conn: sqlite3.Connection, key: str) -> object:
+    """Decode one ``setting`` value, or ``None`` when the key is absent or unreadable."""
+    row = conn.execute("SELECT value_json FROM setting WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(str(row["value_json"]))
+    except ValueError:
+        return None
+
+
+def write_setting(conn: sqlite3.Connection, key: str, value: object) -> None:
+    """Upsert one ``setting`` row (runtime UI state: pause flag, debounce timestamps, …)."""
+    conn.execute(
+        "INSERT INTO setting (key, value_json, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, "
+        "updated_at = excluded.updated_at",
+        (
+            key,
+            json.dumps(value, ensure_ascii=False),
+            datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        ),
+    )
 
 
 def migration_files(migrations_dir: Path | None = None) -> list[tuple[int, Path]]:

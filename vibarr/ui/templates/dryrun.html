@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Dry run · Vibarr{% endblock %}
+{% block content %}
+  <h1>Dry run</h1>
+  <p class="muted">
+    Every pending video's exact target filename and absolute path, for every placement mode.
+    Nothing is written: these strings come from the same function the downloader uses, so
+    what you read here is what a sweep would place. Configured mode:
+    <strong>{{ configured_mode }}</strong> · {{ total }} pending video(s).
+  </p>
+
+  {% if videos %}
+    <table class="grid dryrun">
+      <thead>
+        <tr>
+          <th>Video</th>
+          <th>Song</th>
+          <th>Track match</th>
+          {% for mode in modes %}<th>{{ mode }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for video in videos %}
+          <tr>
+            <td>
+              <code>{{ video.video_id }}</code><br />
+              <span class="muted">{{ video.artist }}</span>
+            </td>
+            <td>{{ video.song_title }}<br /><span class="muted">{{ video.content_type }}</span></td>
+            <td>
+              {% if video.track_match %}
+                {{ video.track_title }}
+              {% else %}
+                <span class="muted">unlinked</span>
+              {% endif %}
+            </td>
+            {% for mode in modes %}
+              {% set plan = video.plans[mode] %}
+              <td>
+                {% if plan.unlinked and plan.fallback_reason %}
+                  <span class="muted">falls back to global ({{ plan.fallback_reason }})</span
+                  ><br />
+                {% endif %}
+                <code>{{ plan.absolute_path }}</code>
+                {% if plan.link_path %}
+                  <br /><span class="muted">symlink: <code>{{ plan.link_path }}</code></span>
+                {% endif %}
+                <br /><span class="token">{{ plan.token }}</span>
+              </td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>No pending videos: every approved video is already placed.</p>
+  {% endif %}
+{% endblock %}
