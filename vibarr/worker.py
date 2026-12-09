@@ -313,14 +313,14 @@ class Worker(threading.Thread):
         self._settings = settings
         self._poll_interval_s = poll_interval_s
         self._handlers = handlers
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._conn: sqlite3.Connection | None = None
 
     def run(self) -> None:
         """Poll for jobs until :meth:`stop` is called."""
         self._conn = db.connect(self._settings.db_path)
         try:
-            while not self._stop.is_set():
+            while not self._stop_event.is_set():
                 try:
                     job_id = run_once(
                         self._settings,
@@ -332,12 +332,12 @@ class Worker(threading.Thread):
                     logger.exception("worker loop error", extra={"event": "worker_error"})
                     job_id = None
                 if job_id is None:
-                    self._stop.wait(self._poll_interval_s)
+                    self._stop_event.wait(self._poll_interval_s)
         finally:
             self._conn.close()
 
     def stop(self) -> None:
         """Stop taking jobs and let the in-flight one finish within the drain timeout."""
-        self._stop.set()
+        self._stop_event.set()
         if self.is_alive():
             self.join(timeout=self._settings.drain_timeout_s)

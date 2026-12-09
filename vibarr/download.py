@@ -612,7 +612,7 @@ def _remux_faststart(
     runner: Runner | None = None,
 ) -> Path:
     """Lossless ``-c copy -movflags +faststart`` remux; replaces ``path`` in place."""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = "ffmpeg" if runner is not None else shutil.which("ffmpeg")
     if ffmpeg is None:
         raise DownloadError(None, "ffmpeg is unavailable: cannot guarantee faststart")
     fixed = path.with_name(path.stem + ".faststart.mp4")
@@ -1380,7 +1380,7 @@ class DownloadPool(threading.Thread):
         self._poll_interval_s = poll_interval_s
         self._adapter = adapter
         self._ffmpeg_runner = ffmpeg_runner
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._executor = ThreadPoolExecutor(
             max_workers=settings.concurrency, thread_name_prefix="vibarr-dl"
         )
@@ -1392,13 +1392,13 @@ class DownloadPool(threading.Thread):
         adapter = self._adapter or YtDlpAdapter(self._settings)
         conn = db.connect(self._settings.db_path)
         try:
-            while not self._stop.is_set():
+            while not self._stop_event.is_set():
                 if (
                     paused(conn)
                     or within_quiet_hours(self._settings)
                     or rate_limit_reached(self._settings, conn)
                 ):
-                    self._stop.wait(self._poll_interval_s)
+                    self._stop_event.wait(self._poll_interval_s)
                     continue
                 try:
                     batch = _claimed_download_jobs(conn, self._settings.concurrency)
@@ -1406,10 +1406,10 @@ class DownloadPool(threading.Thread):
                     logger.exception(
                         "download pool could not claim jobs", extra={"event": "pool_error"}
                     )
-                    self._stop.wait(self._poll_interval_s)
+                    self._stop_event.wait(self._poll_interval_s)
                     continue
                 if not batch:
-                    self._stop.wait(self._poll_interval_s)
+                    self._stop_event.wait(self._poll_interval_s)
                     continue
                 for job_id, video_id in batch:
                     future = self._executor.submit(
@@ -1439,7 +1439,7 @@ class DownloadPool(threading.Thread):
         """Stop claiming, drain in-flight downloads, then terminate what is left."""
         from vibarr.adapters.ytdlp import terminate_all
 
-        self._stop.set()
+        self._stop_event.set()
         deadline = time.monotonic() + self._settings.drain_timeout_s
         while time.monotonic() < deadline and self._pending():
             time.sleep(0.2)
