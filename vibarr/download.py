@@ -19,8 +19,9 @@ engine itself is deliberately linear and auditable:
    (:mod:`vibarr.nfo`), plus embedded tags when mutagen can write them.
 
 Failures are classified from yt-dlp's output tail into the plan's six classes
-(``geo_blocked``, ``members_only``, ``removed``, ``age_gated``, ``bot_check``, ``no_stream``);
-``bot_check`` never retries and tells the operator to mount ``cookies.txt``.
+(``geo_blocked``, ``members_only``, ``removed``, ``age_gated``, ``bot_check``, ``no_stream``).
+``bot_check`` is the one class that retries — but only once, and only in ``auto`` mode, with a
+different ``player_client``; see :data:`FALLBACK_PLAYER_CLIENT`.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ from vibarr.adapters.ytdlp import (
     YtDlpAdapter,
     cookies_session_copy,
 )
-from vibarr.config import Settings
+from vibarr.config import AUTO_PLAYER_CLIENT, Settings
 from vibarr.log import current_job_id, job_context
 from vibarr.models import ContentType
 
@@ -87,6 +88,14 @@ FORMAT_SELECTOR: Final[str] = "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/
 #: Merge container and the documented MP4 mux position for the faststart flag (findings §1).
 MERGE_OUTPUT_FORMAT: Final[str] = "mp4"
 POSTPROCESSOR_ARGS: Final[str] = "Merger+ffmpeg_o:-movflags +faststart"
+
+#: Player-client policy.  ``VIBARR_YTDLP_PLAYER_CLIENT=auto`` (the default) sends the plain M3
+#: argv first and, only when yt-dlp's own output classifies as ``bot_check``, retries once with
+#: the embedded client — which answered without cookies on a live egress and still exposed
+#: avc1 up to 1080p plus mp4a.  An explicit value is passed straight to ``--extractor-args``
+#: and is never overridden by a fallback.
+FALLBACK_PLAYER_CLIENT: Final[str] = "tv_embedded"
+EXTRACTOR_ARGS_FLAG: Final[str] = "--extractor-args"
 
 #: Failure classification patterns, matched against the tail of a failed run (plan §M3.3).
 FAILURE_PATTERNS: Final[tuple[tuple[FailureClass, re.Pattern[str]], ...]] = (
@@ -142,10 +151,12 @@ FAILURE_PATTERNS: Final[tuple[tuple[FailureClass, re.Pattern[str]], ...]] = (
     ),
 )
 
-#: Presented to the operator when yt-dlp answers with a bot check.  Never names a path.
+#: Presented to the operator when a download still answers with a bot check after the fallback
+#: client was tried (or when an explicit client was pinned).  Never names a path.
 BOT_CHECK_HELP: Final[str] = (
     "YouTube answered with a bot check: mount a valid cookies.txt (read-only) and set "
-    "VIBARR_COOKIES_FILE, then retry the job"
+    "VIBARR_COOKIES_FILE, or set VIBARR_YTDLP_PLAYER_CLIENT to a player client that answers "
+    "from this network, then retry the job"
 )
 
 ARCHIVE_SKIP_MARKER: Final[str] = "has already been recorded in the archive"
@@ -294,10 +305,18 @@ def build_download_argv(
     video_id: str,
     *,
     cookies: Path | None = None,
+    player_client: str | None = None,
 ) -> tuple[str, ...]:
-    """The exact yt-dlp argv for one download (asserted in ``test_download.py``)."""
+    """The exact yt-dlp argv for one download (asserted in ``test_download.py``).
+
+    The ``player_client`` comes from ``VIBARR_YTDLP_PLAYER_CLIENT`` unless one is passed
+    explicitly (the bot-check fallback passes :data:`FALLBACK_PLAYER_CLIENT`).  ``auto``
+    means "leave the client to yt-dlp", so it never adds a flag — the default argv stays
+    byte-for-byte the M3 argument list.
+    """
     binary = settings.ytdlp_resolved or Path(settings.ytdlp_bin)
     staging = settings.staging_dir / video_id
+    client = settings.ytdlp_player_client if player_client is None else player_client
     argv = [
         str(binary),
         "--format",
@@ -320,6 +339,8 @@ def build_download_argv(
         "--output",
         str(staging / f"{video_id}.%(ext)s"),
     ]
+    if client != AUTO_PLAYER_CLIENT:
+        argv.extend([EXTRACTOR_ARGS_FLAG, f"youtube:player_client={client}"])
     if cookies is not None:
         argv.extend(["--cookies", str(cookies)])
     argv.append(f"https://www.youtube.com/watch?v={video_id}")
@@ -779,6 +800,18 @@ def _ensure_faststart(
     _remux_faststart(path, runner=runner)
 
 
+def _bot_check_may_fall_back(settings: Settings, outcome: ProcessOutcome) -> bool:
+    """True when ``auto`` mode hit a bot check and has not yet tried the fallback client.
+
+    Any other failure class keeps the M3 behaviour (classified, never retried here), and an
+    explicitly pinned client is never silently overridden.
+    """
+    return (
+        settings.ytdlp_player_client == AUTO_PLAYER_CLIENT
+        and classify_failure(outcome.tail) == "bot_check"
+    )
+
+
 def _run_download(
     settings: Settings,
     video: VideoRecord,
@@ -801,6 +834,22 @@ def _run_download(
     cookies = cookies_session_copy(settings)
     argv = build_download_argv(settings, video.video_id, cookies=cookies)
     outcome = adapter.run(argv, timeout_s=DOWNLOAD_TIMEOUT_S)
+    if outcome.returncode != 0 and _bot_check_may_fall_back(settings, outcome):
+        logger.warning(
+            "bot check with the default player client; retrying once with the fallback client",
+            extra={
+                "event": "ytdlp_player_client_fallback",
+                "video_id": video.video_id,
+                "player_client": FALLBACK_PLAYER_CLIENT,
+            },
+        )
+        fallback = build_download_argv(
+            settings,
+            video.video_id,
+            cookies=cookies,
+            player_client=FALLBACK_PLAYER_CLIENT,
+        )
+        outcome = adapter.run(fallback, timeout_s=DOWNLOAD_TIMEOUT_S)
     if outcome.returncode != 0:
         text = outcome.tail
         error_class = classify_failure(text)

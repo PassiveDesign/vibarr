@@ -54,7 +54,7 @@ will fail with a clear error.
 
 | Symptom | Error class | Fix |
 |---|---|---|
-| Job dead, message says "bot check" | `bot_check` | mount cookies (§2 of operations) then **Retry**. Never retried automatically |
+| Job dead, message says "bot check" | `bot_check` | `auto` already tried the embedded client once; mount cookies (§2 of operations) or pin `VIBARR_YTDLP_PLAYER_CLIENT`, then **Retry** |
 | Job failed repeatedly | `geo_blocked` | the upload is not available in your region |
 | Job failed | `members_only` | needs a members cookie; otherwise give up on that video |
 | Job failed | `removed` | the video is gone; reject it |

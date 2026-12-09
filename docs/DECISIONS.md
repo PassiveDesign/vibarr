@@ -121,8 +121,13 @@ were open, what was decided, and what it costs. The three decisions the brief se
 24. **`--cookies` gets a copy, never the read-only mount.** yt-dlp writes the jar back to the file it reads, so
     each job copies the jar to a `0600` file under `/config` and passes that. Neither path is ever logged.
 
-25. **`bot_check` never retries.** It is the one failure class where a retry makes things worse. Every other
-    class uses the shared policy (3 attempts, 1 s → 2 s → 4 s with jitter).
+25. **`bot_check` retries exactly once, with a different player client — never with the same one.** The job
+    policy still refuses to retry it (three attempts of the same client only deepen the block), but a single
+    retry with `--extractor-args youtube:player_client=tv_embedded` is a genuinely different request: the
+    embedded client answered without cookies on a live egress and still exposed `avc1` up to 1080p plus `mp4a`
+    — the brief's formats — so the fallback costs no quality. `VIBARR_YTDLP_PLAYER_CLIENT` sets the policy:
+    `auto` (default) = plain client, then that one fallback; any explicit client name = always that client and
+    no fallback, so a wrong pin fails visibly instead of being papered over. A second bot check ends the job.
 
 26. **Pacing is deliberately conservative**: `VIBARR_CONCURRENCY` processes (1–4), a rolling hourly cap, optional
     quiet hours, all enforced before a job is claimed.

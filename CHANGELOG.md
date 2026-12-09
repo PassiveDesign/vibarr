@@ -3,6 +3,20 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] — 2026-12-10
+
+### Fixed
+
+- A download that hits YouTube's "confirm you're not a bot" page can now succeed without cookies. With
+  `VIBARR_YTDLP_PLAYER_CLIENT=auto` (the default) the first attempt is byte-for-byte the v0.1.0 argv; only when
+  it classifies as `bot_check` is the job retried **once** with
+  `--extractor-args youtube:player_client=tv_embedded`, which answered with no credentials on a live egress and
+  still exposed H.264 up to 1080p plus AAC — so the fallback costs no quality. A pinned client
+  (`VIBARR_YTDLP_PLAYER_CLIENT=tv_embedded` or any other yt-dlp `player_client` name) is never overridden, and
+  a second bot check still fails the job as `bot_check`.
+- Documented in `docs/operations.md` (§2), `docs/troubleshooting.md`, `docs/DECISIONS.md` (§25), the README
+  configuration table, `.env.example` and the Unraid template.
+
 ## [0.1.0] — 2026-12-10
 
 First release. One container that turns the artists in a Lidarr library into Plex-ready music videos.
@@ -66,3 +80,4 @@ First release. One container that turns the artists in a Lidarr library into Ple
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
 [0.1.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.0
+[0.1.1]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.1

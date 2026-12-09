@@ -97,6 +97,24 @@ def test_review_min_cannot_exceed_auto_accept() -> None:
     assert "VIBARR_SCORE_REVIEW_MIN" in str(excinfo.value)
 
 
+def test_player_client_defaults_to_auto_and_accepts_explicit_clients() -> None:
+    assert load_settings({}).ytdlp_player_client == "auto"
+    explicit = load_settings({"VIBARR_YTDLP_PLAYER_CLIENT": "tv_embedded"})
+    assert explicit.ytdlp_player_client == "tv_embedded"
+    chained = load_settings({"VIBARR_YTDLP_PLAYER_CLIENT": "default,tv_embedded"})
+    assert chained.ytdlp_player_client == "default,tv_embedded"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "TV_EMBEDDED", "web client", "--extractor-args", "youtube:player_client=tv_embedded"],
+)
+def test_invalid_player_client_is_rejected(value: str) -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_YTDLP_PLAYER_CLIENT": value})
+    assert "VIBARR_YTDLP_PLAYER_CLIENT" in str(excinfo.value)
+
+
 def test_derived_values(settings: object) -> None:
     from vibarr.config import Settings
 

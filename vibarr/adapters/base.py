@@ -33,7 +33,7 @@ RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 RETRYABLE_ERROR_CLASSES: frozenset[str] = frozenset({"transport", "http_retryable"})
 
 #: Descriptive User-Agent mandated by MusicBrainz (plan §0.8).
-USER_AGENT = "Vibarr/0.1.0 (https://github.com/passivedesign/vibarr)"
+USER_AGENT = "Vibarr/0.1.1 (https://github.com/passivedesign/vibarr)"
 
 
 class AdapterError(Exception):

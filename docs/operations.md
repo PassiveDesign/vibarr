@@ -27,11 +27,27 @@ the next start.
 
 ## 2. Cookies and bot checks
 
-YouTube increasingly answers automated clients with "confirm you're not a bot". Vibarr classifies that as
-`bot_check`, **does not retry it** (retrying makes it worse), records it against the video and — if
-notifications are on — tells you once per hour to mount a cookie jar.
+YouTube answers automated clients with "confirm you're not a bot" from many networks. Vibarr classifies that as
+`bot_check` and handles it in two steps.
 
-To provide cookies:
+**1. Player-client fallback (on by default).** With `VIBARR_YTDLP_PLAYER_CLIENT=auto` the first attempt uses
+yt-dlp's normal client, exactly as before. If — and only if — the run classifies as `bot_check`, Vibarr retries
+that job **once** with `--extractor-args youtube:player_client=tv_embedded`, the embedded player client. On some
+egresses it answers with no credentials at all and still offers H.264 (`avc1`) up to 1080p plus AAC (`mp4a`), so
+the format ladder does not change. It is one retry per job, not a loop: a second bot check ends the job as
+`bot_check`, and the video's failure lands on `/metrics` and in the notification.
+
+To pin a client instead, set the variable to any yt-dlp `player_client` name (lowercase; a comma-separated list is
+accepted, e.g. `default,tv_embedded`):
+
+```bash
+VIBARR_YTDLP_PLAYER_CLIENT=tv_embedded     # always use this client; no automatic fallback
+```
+
+A pinned client replaces the first attempt and turns the fallback off, so a wrong pin fails visibly with
+`bot_check` instead of being papered over.
+
+**2. Cookies, when the fallback is not enough.**
 
 1. Export cookies for `youtube.com` in Netscape format (`cookies.txt`) from a browser you use normally.
 2. Mount it read-only: `-v /your/cookies:/cookies:ro` and set `VIBARR_COOKIES_FILE=/cookies/cookies.txt`.
@@ -39,8 +55,8 @@ To provide cookies:
    `<config>/cookies/session.txt` (mode `0600`) and passes **the copy** to yt-dlp, because yt-dlp writes the jar
    back to the file it reads — a read-only mount would fail. Neither path is ever logged.
 
-Retry a dead job once the cookies are in place: **/ui/jobs → Retry**, or `POST /api/queue/{job_id}/retry`
-(grants exactly one more attempt).
+Retry a dead job once the cookies are in place (or after changing the client): **/ui/jobs → Retry**, or
+`POST /api/queue/{job_id}/retry` (grants exactly one more attempt).
 
 Cookies expire. When bot checks come back, re-export. Cookies are personal credentials: keep the file out of the
 repository, out of screenshots and out of the notification payloads (Vibarr never puts them there).
@@ -55,7 +71,7 @@ repository, out of screenshots and out of the notification payloads (Vibarr neve
 | `members_only` | channel members only | cannot be fetched without a membership cookie; leave it failed |
 | `removed` | the video is gone or private | permanently unrecoverable; reject the video in the UI |
 | `age_gated` | sign-in required to watch | cookies from a signed-in session usually fix it |
-| `bot_check` | automated client challenge | see §2; never retried automatically |
+| `bot_check` | automated client challenge | see §2: `auto` retries once with the embedded client; never retried by the job policy |
 | `no_stream` | no H.264/AAC stream the selector accepts | the file is not transcoded by design (a non-goal); the video is reported, not faked |
 
 Each class has its own counter on `/metrics` (`vibarr_download_failures_total{error_class=...}`) so a rising

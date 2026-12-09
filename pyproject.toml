@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibarr"
-version = "0.1.0"
+version = "0.1.1"
 description = "Artist-first archiver for official music videos — Lidarr artists in, Plex-ready music videos out"
 readme = "README.md"
 license = { text = "MIT" }

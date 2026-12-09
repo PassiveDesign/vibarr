@@ -13,7 +13,7 @@ import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Final, Literal, get_args
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -23,6 +23,13 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 ArtistSource = Literal["lidarr", "plex", "both"]
 OutputMode = Literal["inline", "global", "symlink"]
 PlexRefreshMode = Literal["auto", "never"]
+
+#: ``VIBARR_YTDLP_PLAYER_CLIENT`` sentinel: the plain argv first, the fallback client on a bot
+#: check.  Every other accepted value is passed straight to yt-dlp's ``--extractor-args``.
+AUTO_PLAYER_CLIENT: Final[str] = "auto"
+
+#: A yt-dlp ``player_client`` is a lowercase name, optionally a comma-separated list of them.
+_PLAYER_CLIENT_RE = re.compile(r"^[a-z0-9][a-z0-9_,.+-]{0,119}$")
 
 DEFAULT_SCORE_KEYWORDS: tuple[str, ...] = (
     "live",
@@ -97,6 +104,7 @@ class Settings(BaseModel):
     channel_search: bool = True
     skip_artists_without_tracks: bool = True
     ytdlp_bin: str = "yt-dlp"
+    ytdlp_player_client: str = AUTO_PLAYER_CLIENT
     duration_tolerance_s: int = 25
 
     # Scoring
@@ -234,6 +242,21 @@ def _parse_url(errors: list[str], field: str, raw: str) -> str | None:
 
 def _parse_csv(raw: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _parse_player_client(errors: list[str], raw: str) -> str | None:
+    """Validate a yt-dlp ``player_client`` value (``auto`` or a lowercase client name)."""
+    value = raw.strip()
+    if not _PLAYER_CLIENT_RE.match(value):
+        errors.append(
+            _format_error(
+                "ytdlp_player_client",
+                "must be 'auto' or a yt-dlp player_client name (lowercase, e.g. tv_embedded), "
+                f"got {value!r}",
+            )
+        )
+        return None
+    return value
 
 
 def _parse_timezone(errors: list[str], raw: str) -> str | None:
@@ -437,6 +460,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     raw_value = read("score_keywords")
     if raw_value is not None:
         values["score_keywords"] = _parse_csv(raw_value)
+
+    raw_value = read("ytdlp_player_client")
+    if raw_value is not None:
+        parsed_client = _parse_player_client(errors, raw_value)
+        if parsed_client is not None:
+            values["ytdlp_player_client"] = parsed_client
 
     if errors:
         raise SettingsError("invalid configuration:\n  " + "\n  ".join(errors))

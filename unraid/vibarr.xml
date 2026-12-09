@@ -38,7 +38,7 @@
   <Category>MediaServer:Video Tools:MediaApp:Video</Category>
   <ExtraSearchTerms>music video youtube lidarr plex musicvideos</ExtraSearchTerms>
   <Requires>A running Plex server and/or Lidarr instance on your network</Requires>
-  <Changes>v0.1.0 — initial release: Lidarr import, channel resolution, discovery and scoring, download engine, Plex refresh, dry-run preview, notifications and metrics</Changes>
+  <Changes>v0.1.1 — bot-check downloads retry once with the embedded player client (VIBARR_YTDLP_PLAYER_CLIENT); v0.1.0 — initial release: Lidarr import, channel resolution, discovery and scoring, download engine, Plex refresh, dry-run preview, notifications and metrics</Changes>
   <Date>2026-12-10</Date>
   <License>MIT</License>
   <MinVer>6.10</MinVer>
@@ -95,7 +95,7 @@
           Description="Plex server base URL, e.g. http://192.0.2.10:32400 — your own LAN address."
           Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Plex token" Target="VIBARR_PLEX_TOKEN" Default=""
-          Description="Plex → Settings → Troubleshooting → Get token (PlexOnlineToken in Preferences.xml)."
+          Description="Plex → any item → Get Info → View XML: the X-Plex-Token in the URL. Also stored in Preferences.xml."
           Type="Variable" Display="always" Required="false" Mask="true"></Config>
   <Config Name="Plex section id" Target="VIBARR_PLEX_SECTION_ID" Default="0"
           Description="Key of your music library section; 0 discovers the artist-type section automatically."
@@ -113,6 +113,9 @@
   <Config Name="Cookies file" Target="VIBARR_COOKIES_FILE" Default=""
           Description="Path to cookies.txt inside the container, e.g. /cookies/cookies.txt. Empty = no cookies."
           Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="yt-dlp player client" Target="VIBARR_YTDLP_PLAYER_CLIENT" Default="auto"
+          Description="auto = normal client, then one retry with tv_embedded when YouTube answers a bot check. Any yt-dlp player_client name pins that client instead."
+          Type="Variable" Display="advanced" Required="false" Mask="false">auto</Config>
   <Config Name="Timezone" Target="VIBARR_TIMEZONE" Default="Etc/UTC"
           Description="IANA timezone for the schedulers."
           Type="Variable" Display="advanced" Required="false" Mask="false">Etc/UTC</Config>

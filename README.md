@@ -19,8 +19,9 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.1.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
-in [`docs/DECISIONS.md`](docs/DECISIONS.md).
+Status: **v0.1.1**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
+[`docs/operations.md`](docs/operations.md) §2.
 
 ---
 
@@ -129,6 +130,7 @@ with a message naming every offending variable.
 | `VIBARR_BACKFILL_DEPTH` | `30` | newest N channel uploads considered per artist |
 | `VIBARR_COOKIES_FILE` | `""` | read-only cookie jar; copied writable per job, never logged |
 | `VIBARR_YTDLP_BIN` | `yt-dlp` | `<config>/tools/bin/yt-dlp` wins when present |
+| `VIBARR_YTDLP_PLAYER_CLIENT` | `auto` | `auto` = normal client, then one retry with `tv_embedded` on a bot check; an explicit player_client name pins it |
 | `VIBARR_DRAIN_TIMEOUT_S` | `300` | SIGTERM grace period for in-flight downloads |
 
 ### Discovery and scoring

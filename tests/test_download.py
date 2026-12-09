@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from m3_fixtures import (
 )
 
 from vibarr import download, faststart, storage
-from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter
+from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
 VIDEO_ID = "aaaaaaaaaa1"
@@ -282,7 +283,7 @@ def test_classified_failures_reach_the_caller(
     assert error.error_class == error_class
 
 
-def test_bot_check_does_not_retry_and_tells_the_operator_to_mount_cookies(
+def test_bot_check_is_not_retried_by_the_job_policy_and_names_the_way_out(
     library: tuple[Settings, sqlite3.Connection],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -292,6 +293,145 @@ def test_bot_check_does_not_retry_and_tells_the_operator_to_mount_cookies(
     assert "cookies" in str(error).lower()
     settings, _ = library
     assert str(settings.config_dir) not in str(error)
+
+
+# --- player-client policy (VIBARR_YTDLP_PLAYER_CLIENT) -----------------------------
+
+
+def test_auto_player_client_keeps_the_argv_free_of_extractor_args(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, _ = library
+    assert settings.ytdlp_player_client == "auto"
+    argv = download.build_download_argv(settings, VIDEO_ID)
+    assert "--extractor-args" not in argv
+
+
+def test_explicit_player_client_is_passed_to_extractor_args(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_YTDLP_PLAYER_CLIENT="tv_embedded")
+    argv = download.build_download_argv(settings, VIDEO_ID)
+    index = argv.index("--extractor-args")
+    assert argv[index + 1] == "youtube:player_client=tv_embedded"
+    assert argv[-1] == f"https://www.youtube.com/watch?v={VIDEO_ID}"
+
+
+def test_auto_retries_once_with_the_fallback_client_after_a_bot_check(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    downloads: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" in argv:
+            return ProcessOutcome(returncode=0, stdout="2026.12.06", stderr="")
+        downloads.append(tuple(argv))
+        if len(downloads) == 1:
+            return ProcessOutcome(
+                returncode=1,
+                stdout="",
+                stderr="ERROR: [youtube] aaaaaaaaaa1: Sign in to confirm you're not a bot. "
+                "Use --cookies-from-browser or --cookies",
+            )
+        return default_runner(argv, timeout_s)
+
+    adapter = YtDlpAdapter(settings, runner=runner)
+    outcome = download.download_video(settings, conn, VIDEO_ID, adapter=adapter)
+
+    assert outcome.outcome == "new"
+    assert len(downloads) == 2
+    assert "--extractor-args" not in downloads[0]
+    index = downloads[1].index("--extractor-args")
+    assert downloads[1][index + 1] == "youtube:player_client=tv_embedded"
+
+
+def test_a_pinned_player_client_is_never_overridden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_YTDLP_PLAYER_CLIENT="tv_embedded")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    stub_control(tmp_path, monkeypatch, {VIDEO_ID: "bot_check"})
+
+    def runner(argv: Sequence[str], timeout_s: float) -> ProcessOutcome:
+        return default_runner(argv, timeout_s)
+
+    with pytest.raises(download.DownloadError) as excinfo:
+        download.download_video(
+            settings, conn, VIDEO_ID, adapter=YtDlpAdapter(settings, runner=runner)
+        )
+    assert excinfo.value.error_class == "bot_check"
+    conn.close()
+
+
+def test_auto_does_not_retry_other_failure_classes(
+    library: tuple[Settings, sqlite3.Connection],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, conn = library
+    stub_control(tmp_path, monkeypatch, {VIDEO_ID: "geo_blocked"})
+    downloads: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" not in argv:
+            downloads.append(tuple(argv))
+        return default_runner(argv, timeout_s)
+
+    with pytest.raises(download.DownloadError) as excinfo:
+        download.download_video(
+            settings, conn, VIDEO_ID, adapter=YtDlpAdapter(settings, runner=runner)
+        )
+    assert excinfo.value.error_class == "geo_blocked"
+    assert len(downloads) == 1, "only a bot check may use the second client"
+
+
+def test_the_fallback_failure_class_is_what_reaches_the_caller(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    downloads: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" in argv:
+            return ProcessOutcome(returncode=0, stdout="2026.12.06", stderr="")
+        downloads.append(tuple(argv))
+        if len(downloads) == 1:
+            return ProcessOutcome(
+                returncode=1, stdout="", stderr="Sign in to confirm you're not a bot"
+            )
+        return ProcessOutcome(
+            returncode=1,
+            stdout="",
+            stderr="ERROR: The uploader has not made this video available in your country",
+        )
+
+    with pytest.raises(download.DownloadError) as excinfo:
+        download.download_video(
+            settings, conn, VIDEO_ID, adapter=YtDlpAdapter(settings, runner=runner)
+        )
+    assert excinfo.value.error_class == "geo_blocked"
+    assert len(downloads) == 2
+
+
+def test_a_fallback_that_is_also_bot_checked_reports_the_way_out(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    downloads: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" in argv:
+            return ProcessOutcome(returncode=0, stdout="2026.12.06", stderr="")
+        downloads.append(tuple(argv))
+        return ProcessOutcome(returncode=1, stdout="", stderr="Sign in to confirm you're not a bot")
+
+    with pytest.raises(download.DownloadError) as excinfo:
+        download.download_video(
+            settings, conn, VIDEO_ID, adapter=YtDlpAdapter(settings, runner=runner)
+        )
+    assert excinfo.value.error_class == "bot_check"
+    assert len(downloads) == 2
+    assert "VIBARR_YTDLP_PLAYER_CLIENT" in str(excinfo.value)
 
 
 def test_no_media_from_yt_dlp_is_a_no_stream_failure(

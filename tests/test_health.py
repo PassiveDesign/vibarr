@@ -16,7 +16,7 @@ def test_health_returns_status_version_db_and_ytdlp(settings: Settings) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["version"] == "0.1.0"
+    assert body["version"] == "0.1.1"
     assert body["db"] == "ok"
     assert isinstance(body["ytdlp"], str)
     assert body["ytdlp"]
