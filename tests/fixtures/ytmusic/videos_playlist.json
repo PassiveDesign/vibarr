@@ -1,0 +1,64 @@
+{
+  "id": "VLPLFIXTUREVIDEOS0001",
+  "title": "Artist One - Videos",
+  "year": null,
+  "trackCount": 5,
+  "tracks": [
+    {
+      "videoId": "aaaaaaaaaa1",
+      "title": "Artist One - Song One (Official Music Video)",
+      "videoType": "MUSIC_VIDEO_TYPE_OMV",
+      "duration_seconds": 212,
+      "views": null,
+      "album": null,
+      "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}],
+      "thumbnails": [
+        {"url": "https://example.test/thumb/aaaaaaaaaa1-320.jpg", "width": 320, "height": 180}
+      ]
+    },
+    {
+      "videoId": "aaaaaaaaaa2",
+      "title": "Artist One - Song Two (Official Video)",
+      "videoType": "MUSIC_VIDEO_TYPE_OMV",
+      "duration_seconds": 203,
+      "views": null,
+      "album": null,
+      "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}],
+      "thumbnails": [
+        {"url": "https://example.test/thumb/aaaaaaaaaa2-320.jpg", "width": 320, "height": 180}
+      ]
+    },
+    {
+      "videoId": "aaaaaaaaaa3",
+      "title": "Artist One - Song Three",
+      "videoType": "MUSIC_VIDEO_TYPE_ATV",
+      "duration_seconds": 245,
+      "views": null,
+      "album": "Album One",
+      "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}],
+      "thumbnails": []
+    },
+    {
+      "videoId": "aaaaaaaaaa4",
+      "title": "Fan Upload - Song One (Official Music Video)",
+      "videoType": "MUSIC_VIDEO_TYPE_UGC",
+      "duration_seconds": 210,
+      "views": null,
+      "album": null,
+      "artists": [{"name": "Somebody Else", "id": "UCFIXTURE0000000000000B2"}],
+      "thumbnails": []
+    },
+    {
+      "videoId": "aaaaaaaaaa5",
+      "title": "Artist One - Song Five",
+      "videoType": "MUSIC_VIDEO_TYPE_OMV",
+      "duration_seconds": 220,
+      "views": null,
+      "album": null,
+      "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}],
+      "thumbnails": [
+        {"url": "https://example.test/thumb/aaaaaaaaaa5-320.jpg", "width": 320, "height": 180}
+      ]
+    }
+  ]
+}

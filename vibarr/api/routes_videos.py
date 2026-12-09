@@ -1,0 +1,318 @@
+"""Video API: the review queue, approve/reject and the ``relink`` remedy (plan §M2.4).
+
+Every route sits behind ``X-Api-Key``.  The response for one video is deliberately
+explainable: the score, the full ``signals_json`` breakdown, the thumbnail, the linked track
+and its confidence, plus the candidate row it came from — the review queue renders exactly
+that.
+
+``POST /api/videos/{id}/relink`` is the brief's "link to track" action for unlinked videos:
+it validates that the track belongs to the *same* artist, sets the link, recomputes
+``match_confidence`` and writes a ``video_relinked`` event with old/new ids and the actor.  It
+never touches a file — moving an already-placed unlinked file is the M3 placement engine's
+job under the atomic rule (plan §M2.4 / ASSUMPTIONS #27).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, datetime
+from typing import cast
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, ConfigDict
+
+from vibarr import matching
+from vibarr.api.deps import get_db, require_api_key
+from vibarr.api.routes_artists import VIDEO_STATUSES
+from vibarr.discovery import record_event
+
+router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
+
+_VIDEO_SELECT = (
+    "SELECT v.*, a.name AS artist_name, t.title AS track_title, "
+    "c.id AS candidate_id, c.status AS candidate_status, c.score AS candidate_score, "
+    "c.source AS candidate_source, c.channel_role AS candidate_channel_role, "
+    "c.views AS candidate_views "
+    "FROM video v "
+    "JOIN artist a ON a.id = v.artist_id "
+    "LEFT JOIN track_ref t ON t.id = v.track_ref_id "
+    "LEFT JOIN candidate c ON c.artist_id = v.artist_id AND c.video_id = v.video_id "
+)
+
+
+class RelinkRequest(BaseModel):
+    """Body of the relink action: the track this video belongs to."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    track_ref_id: int
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _decode_signals(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return None
+    return cast("dict[str, object]", decoded) if isinstance(decoded, dict) else None
+
+
+def video_payload(row: sqlite3.Row) -> dict[str, object]:
+    """JSON shape shared by ``GET /api/videos`` and the UI pages."""
+    candidate: dict[str, object] | None = None
+    if row["candidate_id"] is not None:
+        candidate = {
+            "id": int(row["candidate_id"]),
+            "status": str(row["candidate_status"]),
+            "score": int(row["candidate_score"]),
+            "source": str(row["candidate_source"]),
+            "channel_role": (
+                str(row["candidate_channel_role"])
+                if row["candidate_channel_role"] is not None
+                else None
+            ),
+            "views": int(row["candidate_views"]) if row["candidate_views"] is not None else None,
+        }
+    track_ref_id = int(row["track_ref_id"]) if row["track_ref_id"] is not None else None
+    return {
+        "video_id": str(row["video_id"]),
+        "artist_id": int(row["artist_id"]),
+        "artist": str(row["artist_name"]),
+        "title": str(row["title"]),
+        "song_title": str(row["song_title"]) if row["song_title"] is not None else None,
+        "album": str(row["album"]) if row["album"] is not None else None,
+        "year": int(row["year"]) if row["year"] is not None else None,
+        "duration_s": int(row["duration_s"]) if row["duration_s"] is not None else None,
+        "published_at": (str(row["published_at"]) if row["published_at"] is not None else None),
+        "views": int(row["views"]) if row["views"] is not None else None,
+        "thumb_url": str(row["thumb_url"]) if row["thumb_url"] is not None else None,
+        "channel_id": str(row["channel_id"]) if row["channel_id"] is not None else None,
+        "status": str(row["status"]),
+        "score": int(row["score"]) if row["score"] is not None else None,
+        "decision": str(row["decision"]) if row["decision"] is not None else None,
+        "match_confidence": (
+            float(row["match_confidence"]) if row["match_confidence"] is not None else None
+        ),
+        "version_note": str(row["version_note"]) if row["version_note"] is not None else None,
+        "track_ref_id": track_ref_id,
+        "track_title": str(row["track_title"]) if row["track_title"] is not None else None,
+        "unlinked": track_ref_id is None,
+        "signals": _decode_signals(row["signals_json"]),
+        "candidate": candidate,
+    }
+
+
+def video_row(conn: sqlite3.Connection, video_id: str) -> sqlite3.Row:
+    """One joined video row or a 404."""
+    row = conn.execute(f"{_VIDEO_SELECT} WHERE v.video_id = ?", (video_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="video not found")
+    return cast(sqlite3.Row, row)
+
+
+def _decide(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    decision: str,
+    actor: str,
+) -> dict[str, object]:
+    """Apply an approve/reject decision to the video and its candidate row."""
+    now = _now()
+    video_id = str(row["video_id"])
+    new_status = "discovered" if decision == "approved" else "rejected"
+    conn.execute(
+        "UPDATE video SET decision = ?, status = CASE WHEN status = 'downloaded' "
+        "THEN status ELSE ? END, updated_at = ? WHERE video_id = ?",
+        (decision, new_status, now, video_id),
+    )
+    conn.execute(
+        "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
+        "WHERE artist_id = ? AND video_id = ?",
+        (decision, now, actor, now, int(row["artist_id"]), video_id),
+    )
+    record_event(
+        conn,
+        kind=f"video_{decision}",
+        artist_id=int(row["artist_id"]),
+        video_id=video_id,
+        payload={
+            "actor": actor,
+            "previous_status": str(row["status"]),
+            "score": int(row["score"]) if row["score"] is not None else None,
+        },
+    )
+    conn.commit()
+    return video_payload(video_row(conn, video_id))
+
+
+def approve_video(
+    conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+) -> dict[str, object]:
+    """Approve one video (also used by the review-queue UI)."""
+    return _decide(conn, video_row(conn, video_id), decision="approved", actor=actor)
+
+
+def reject_video(
+    conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+) -> dict[str, object]:
+    """Reject one video (also used by the review-queue UI)."""
+    return _decide(conn, video_row(conn, video_id), decision="rejected", actor=actor)
+
+
+def relink_video(
+    conn: sqlite3.Connection,
+    video_id: str,
+    track_ref_id: int,
+    *,
+    actor: str = "user",
+) -> dict[str, object]:
+    """Link an unlinked video to a track of the same artist; never moves a file."""
+    row = video_row(conn, video_id)
+    track = conn.execute(
+        "SELECT id, artist_id, title, title_variants, album_title, album_year, duration_ms "
+        "FROM track_ref WHERE id = ?",
+        (track_ref_id,),
+    ).fetchone()
+    if track is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="track not found")
+    if int(track["artist_id"]) != int(row["artist_id"]):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="track belongs to a different artist",
+        )
+    duration_ms = track["duration_ms"]
+    candidate_track = matching.TrackCandidate(
+        track_ref_id=int(track["id"]),
+        title=str(track["title"]),
+        album_title=str(track["album_title"]) if track["album_title"] is not None else None,
+        album_year=int(track["album_year"]) if track["album_year"] is not None else None,
+        duration_s=(int(duration_ms) / 1000.0) if duration_ms is not None else None,
+    )
+    confidence = matching.confidence_for(
+        candidate_track,
+        video_duration_s=int(row["duration_s"]) if row["duration_s"] is not None else None,
+        album_title=str(row["album"]) if row["album"] is not None else None,
+        year=int(row["year"]) if row["year"] is not None else None,
+    )
+    now = _now()
+    old_track_ref_id = int(row["track_ref_id"]) if row["track_ref_id"] is not None else None
+    conn.execute(
+        "UPDATE video SET track_ref_id = ?, match_confidence = ?, version_note = ?, "
+        "status = CASE WHEN status = 'unlinked' THEN 'discovered' ELSE status END, "
+        "updated_at = ? WHERE video_id = ?",
+        (track_ref_id, confidence, "relinked by user", now, video_id),
+    )
+    conn.execute(
+        "UPDATE candidate SET track_ref_id = ?, updated_at = ? "
+        "WHERE artist_id = ? AND video_id = ?",
+        (track_ref_id, now, int(row["artist_id"]), video_id),
+    )
+    record_event(
+        conn,
+        kind="video_relinked",
+        artist_id=int(row["artist_id"]),
+        video_id=video_id,
+        payload={
+            "actor": actor,
+            "old_track_ref_id": old_track_ref_id,
+            "new_track_ref_id": track_ref_id,
+            "confidence": confidence,
+        },
+    )
+    conn.commit()
+    return video_payload(video_row(conn, video_id))
+
+
+def select_videos(
+    conn: sqlite3.Connection,
+    *,
+    status_filter: str | None = None,
+    artist_id: int | None = None,
+    decision: str | None = None,
+    pending_only: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[int, list[sqlite3.Row]]:
+    """Filtered video rows plus the unpaginated total (shared by the API and the UI)."""
+    clauses: list[str] = []
+    parameters: list[object] = []
+    if status_filter is not None:
+        clauses.append("v.status = ?")
+        parameters.append(status_filter)
+    if artist_id is not None:
+        clauses.append("v.artist_id = ?")
+        parameters.append(artist_id)
+    if decision is not None:
+        clauses.append("v.decision = ?")
+        parameters.append(decision)
+    if pending_only:
+        clauses.append("v.decision IS NULL")
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    total_row = conn.execute(f"SELECT COUNT(*) FROM video v{where}", tuple(parameters)).fetchone()
+    rows = conn.execute(
+        f"{_VIDEO_SELECT}{where} ORDER BY v.score DESC, v.video_id ASC LIMIT ? OFFSET ?",
+        (*parameters, limit, offset),
+    ).fetchall()
+    return (int(total_row[0]) if total_row is not None else 0), list(rows)
+
+
+@router.get("/videos")
+def list_videos(
+    request: Request,
+    status_filter: str | None = Query(default=None, alias="status"),
+    artist_id: int | None = None,
+    decision: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    """Videos with score, signals, thumbnail, track match and candidate provenance."""
+    if status_filter is not None and status_filter not in VIDEO_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"unknown status {status_filter!r}",
+        )
+    if decision is not None and decision not in {"auto", "approved", "rejected"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"unknown decision {decision!r}",
+        )
+    total, rows = select_videos(
+        get_db(request),
+        status_filter=status_filter,
+        artist_id=artist_id,
+        decision=decision,
+        limit=limit,
+        offset=offset,
+    )
+    return {"total": total, "videos": [video_payload(row) for row in rows]}
+
+
+@router.get("/videos/{video_id}")
+def get_video(request: Request, video_id: str) -> dict[str, object]:
+    """One video with its full explanation."""
+    return video_payload(video_row(get_db(request), video_id))
+
+
+@router.post("/videos/{video_id}/approve")
+def post_approve(request: Request, video_id: str) -> dict[str, object]:
+    """Approve a candidate — the human decision the review queue records."""
+    return approve_video(get_db(request), video_id, actor="user")
+
+
+@router.post("/videos/{video_id}/reject")
+def post_reject(request: Request, video_id: str) -> dict[str, object]:
+    """Reject a candidate; the row stays visible with its score."""
+    return reject_video(get_db(request), video_id, actor="user")
+
+
+@router.post("/videos/{video_id}/relink")
+def post_relink(request: Request, video_id: str, body: RelinkRequest) -> dict[str, object]:
+    """Link a video to a track of the same artist (never guesses, never moves files)."""
+    return relink_video(get_db(request), video_id, body.track_ref_id, actor="user")

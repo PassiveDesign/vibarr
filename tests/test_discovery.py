@@ -1,0 +1,451 @@
+"""Discovery end-to-end, offline: sources → dedupe → median → score → candidate/video rows."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from vibarr import db, discovery, scoring
+from vibarr.adapters.imvdb import ImvdbAdapter
+from vibarr.adapters.ytmusic import YtMusicAdapter
+from vibarr.config import Settings
+
+FIXTURES = Path(__file__).parent / "fixtures"
+CHANNEL = "UCFIXTURE0000000000000A1"
+NOW = "2026-12-10T00:00:00Z"
+
+IMVDB_ROUTES = {
+    "GET /api/v1/entity/1?include=artist_videos": "entity_1.json",
+    "GET /api/v1/video/10?include=sources": "video_10.json",
+    "GET /api/v1/video/11?include=sources": "video_11.json",
+    "GET /api/v1/video/12?include=sources": "video_12.json",
+}
+
+
+class FakeYTMusic:
+    """Fixture replay for the two ytmusicapi calls."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self._fail = fail
+
+    def _document(self, name: str) -> Mapping[str, object]:
+        return json.loads((FIXTURES / "ytmusic" / name).read_text(encoding="utf-8"))
+
+    def get_artist(self, channel_id: str) -> Mapping[str, object]:
+        del channel_id
+        if self._fail:
+            raise RuntimeError("invented upstream failure")
+        return self._document("artist_shelf.json")
+
+    def get_playlist(self, playlist_id: str, limit: int | None = None) -> Mapping[str, object]:
+        del playlist_id, limit
+        if self._fail:
+            raise RuntimeError("invented upstream failure")
+        return self._document("videos_playlist.json")
+
+
+def scripted_enumerator(
+    *,
+    videos_output: str = (
+        "aaaaaaaaaa2|Artist One - Song Two (Official Music Video)|5000|203\n"
+        "aaaaaaaaaa6|Artist One - Song Six (Live at Wembley)|5000|300\n"
+    ),
+    videos_code: int = 0,
+    videos_stderr: str = "",
+    playlists_output: str = "",
+    playlist_output: str = "",
+    search_output: str = ("aaaaaaaaaa7|Artist One - Song Three (Official Video)|700000|245\n"),
+) -> tuple[discovery.ChannelEnumerator, list[list[str]]]:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str], timeout_s: float) -> tuple[int, str, str]:
+        del timeout_s
+        calls.append(argv)
+        target = argv[-1]
+        if target.endswith("/videos"):
+            return videos_code, videos_output, videos_stderr
+        if target.endswith("/playlists"):
+            return 0, playlists_output, ""
+        if "list=" in target:
+            return 0, playlist_output, ""
+        if "ytsearch" in target:
+            return 0, search_output, ""
+        return 1, "", "unexpected target"
+
+    enumerator = discovery.ChannelEnumerator(
+        Path("/fixtures/bin/yt-dlp"), attempts=1, runner=runner
+    )
+    return enumerator, calls
+
+
+def make_settings(tmp_path: Path) -> Settings:
+    from vibarr.config import load_settings
+
+    return load_settings(
+        {
+            "VIBARR_DB_PATH": str(tmp_path / "config" / "vibarr.db"),
+            "VIBARR_MUSIC_DIR": "/music",
+            "VIBARR_MUSICVIDEOS_DIR": str(tmp_path / "musicvideos"),
+            "VIBARR_API_KEY": "test-api-key",
+        }
+    )
+
+
+def make_conn(settings: Settings) -> sqlite3.Connection:
+    db.migrate(settings.db_path)
+    return db.connect(settings.db_path)
+
+
+def seed_artist(
+    conn: sqlite3.Connection,
+    *,
+    artist_id: int = 1,
+    name: str = "Artist One",
+    mbid: str | None = None,
+    backfill_depth: int | None = None,
+    enabled: int = 1,
+) -> None:
+    conn.execute(
+        "INSERT INTO artist (id, mbid, name, enabled, has_track_files, backfill_depth, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+        (artist_id, mbid, name, enabled, backfill_depth, NOW, NOW),
+    )
+
+
+def seed_channel(
+    conn: sqlite3.Connection,
+    artist_id: int = 1,
+    channel_id: str = CHANNEL,
+    role: str = "official",
+    approved_by: str | None = "auto",
+) -> None:
+    conn.execute(
+        "INSERT INTO artist_channel (artist_id, channel_id, url, role, verified, source, "
+        "approved_by, added_at) VALUES (?, ?, ?, ?, 1, 'lidarr_links', ?, ?)",
+        (
+            artist_id,
+            channel_id,
+            f"https://example.test/channel/{channel_id}",
+            role,
+            approved_by,
+            NOW,
+        ),
+    )
+
+
+def seed_track(
+    conn: sqlite3.Connection,
+    track_id: int,
+    artist_id: int,
+    title: str,
+    *,
+    album: str = "Album One",
+    year: int = 2010,
+    duration_s: int = 214,
+) -> None:
+    conn.execute(
+        "INSERT INTO track_ref (id, artist_id, title, title_variants, album_title, album_year, "
+        "duration_ms, filename, path, created_at, updated_at) "
+        "VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?)",
+        (
+            track_id,
+            artist_id,
+            title,
+            album,
+            year,
+            duration_s * 1000,
+            f"Artist One - {album} - 01 - {title}.flac",
+            f"/music/Artist One/{album}/{title}.flac",
+            NOW,
+            NOW,
+        ),
+    )
+
+
+def candidates(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    return {
+        str(row["video_id"]): row
+        for row in conn.execute("SELECT * FROM candidate ORDER BY video_id").fetchall()
+    }
+
+
+def videos(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    return {
+        str(row["video_id"]): row
+        for row in conn.execute("SELECT * FROM video ORDER BY video_id").fetchall()
+    }
+
+
+@pytest.fixture
+def seeded(tmp_path: Path) -> tuple[sqlite3.Connection, Settings]:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    seed_artist(conn, backfill_depth=10)
+    seed_channel(conn)
+    seed_track(conn, 101, 1, "Song One")
+    seed_track(conn, 102, 1, "Song Two", duration_s=198)
+    seed_track(conn, 103, 1, "Song Three", duration_s=245)
+    conn.commit()
+    yield conn, settings
+    conn.close()
+
+
+def test_full_pipeline_stores_candidates_videos_and_rejections(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    enumerator, calls = scripted_enumerator()
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=enumerator,
+    )
+    report = discovery.discover_artist(settings, conn, 1, sources=sources)
+
+    rows = candidates(conn)
+    assert set(rows) == {"aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa5", "aaaaaaaaaa6", "aaaaaaaaaa7"}
+    # OMV shelf wins the dedupe against the channel enumeration for aaaaaaaaaa2
+    assert str(rows["aaaaaaaaaa2"]["source"]) == "ytmusic_omv"
+    assert int(rows["aaaaaaaaaa2"]["views"]) == 2_400_000_000
+    assert str(rows["aaaaaaaaaa1"]["status"]) == "auto"
+    assert int(rows["aaaaaaaaaa1"]["score"]) == 95
+    # search-sourced rows never leave the review queue
+    assert str(rows["aaaaaaaaaa7"]["source"]) == "search"
+    assert str(rows["aaaaaaaaaa7"]["status"]) == "pending"
+    assert rows["aaaaaaaaaa7"]["decided_by"] is None
+    # an official but trackless video stays unlinked rather than guessing a track
+    assert rows["aaaaaaaaaa5"]["track_ref_id"] is None
+    assert str(rows["aaaaaaaaaa5"]["song_title"]) == "Song Five"
+    assert rows["aaaaaaaaaa1"]["track_ref_id"] == 101
+    assert int(rows["aaaaaaaaaa6"]["score"]) < 50
+    assert str(rows["aaaaaaaaaa6"]["status"]) == "rejected"
+
+    stored = videos(conn)
+    assert set(stored) == set(rows)
+    assert str(stored["aaaaaaaaaa1"]["status"]) == "discovered"
+    assert str(stored["aaaaaaaaaa1"]["decision"]) == "auto"
+    assert str(stored["aaaaaaaaaa6"]["status"]) == "rejected"
+    assert float(stored["aaaaaaaaaa1"]["match_confidence"]) == pytest.approx(0.6)
+
+    # every rejection is an event carrying the score and the signals
+    rejections = conn.execute(
+        "SELECT payload_json FROM event WHERE kind = 'candidate_rejected'"
+    ).fetchall()
+    assert len(rejections) == 1
+    payload = json.loads(str(rejections[0]["payload_json"]))
+    assert payload["score"] == int(rows["aaaaaaaaaa6"]["score"])
+    assert payload["signals"]["version"] == scoring.SIGNALS_VERSION
+
+    # the median is over the whole artist batch and stored in every row
+    views = [row["views"] for row in rows.values()]
+    assert report.artist_id == 1
+    for row in rows.values():
+        signals = json.loads(str(row["signals_json"]))
+        assert signals["views"]["artist_median"] == scoring.artist_median_views(views)
+    assert report.auto == 2
+    assert report.pending == 2
+    assert report.rejected == 1
+    assert report.errors == ()
+    assert any("ytsearch" in call[-1] for call in calls)
+
+
+def test_backfill_depth_caps_the_channel_enumeration(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    enumerator, calls = scripted_enumerator()
+    sources = discovery.DiscoverySources(enumerator=enumerator)
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    videos_call = next(call for call in calls if call[-1].endswith("/videos"))
+    assert videos_call[videos_call.index("--playlist-end") + 1] == "10"
+
+
+def test_playlist_fallback_when_the_channel_has_no_videos_tab(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    enumerator, _calls = scripted_enumerator(
+        videos_code=1,
+        videos_stderr="ERROR: [youtube:tab] UCFIXTURE0000000000000A1: This channel does not "
+        "have a videos tab",
+        playlists_output="PLFIXTUREVIDEOS|Artist One Videos\nPLFIXTURELYRICS|Lyric Videos\n",
+        playlist_output="aaaaaaaaaa8|Artist One - Song Two (Official Music Video)|4000|199\n",
+    )
+    sources = discovery.DiscoverySources(enumerator=enumerator)
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    assert "aaaaaaaaaa8" in candidates(conn)
+
+
+def test_imvdb_rows_are_scored_only_when_the_source_is_configured(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    imvdb = ImvdbAdapter.from_fixtures(FIXTURES / "imvdb", IMVDB_ROUTES)
+    sources = discovery.DiscoverySources(
+        imvdb=imvdb, imvdb_entities={"00000000-0000-0000-0000-000000000001": 1}
+    )
+    conn.execute("UPDATE artist SET mbid = '00000000-0000-0000-0000-000000000001' WHERE id = 1")
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    rows = candidates(conn)
+    assert rows["aaaaaaaaaa1"]["source"] == "imvdb"
+    signals = json.loads(str(rows["aaaaaaaaaa1"]["signals_json"]))
+    assert signals["source_match"] == {"matched": True, "via": "imvdb", "points": 40}
+    # the non-primary youtube source is not a candidate
+    assert "aaaaaaaaaa9" not in rows
+
+
+def test_a_failing_source_is_recorded_and_does_not_stop_the_artist(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    enumerator, _calls = scripted_enumerator()
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(fail=True), attempts=1),
+        enumerator=enumerator,
+    )
+    report = discovery.discover_artist(settings, conn, 1, sources=sources)
+    assert report.errors
+    assert report.errors[0].startswith("ytmusic ")
+    assert "transport" in report.errors[0]
+    assert "aaaaaaaaaa6" in candidates(conn)
+
+
+def test_re_running_preserves_a_user_decision(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    conn.execute(
+        "UPDATE candidate SET status = 'approved', decided_by = 'user' "
+        "WHERE video_id = 'aaaaaaaaaa1'"
+    )
+    conn.commit()
+    report = discovery.discover_artist(settings, conn, 1, sources=sources)
+    row = candidates(conn)["aaaaaaaaaa1"]
+    assert row["status"] == "approved"
+    assert row["decided_by"] == "user"
+    assert report.unchanged >= 1
+    # the video row keeps the human decision too
+    assert str(videos(conn)["aaaaaaaaaa1"]["decision"]) == "auto"
+    conn.execute("UPDATE video SET decision = 'approved' WHERE video_id = 'aaaaaaaaaa1'")
+    conn.commit()
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    assert str(videos(conn)["aaaaaaaaaa1"]["decision"]) == "approved"
+
+
+def test_eligible_artist_ids_require_tracks_and_a_non_topic_channel(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, _settings = seeded
+    seed_artist(conn, artist_id=2, name="Artist Two")
+    seed_channel(conn, 2, "UCFIXTURE0000000000000B2", role="topic")
+    seed_track(conn, 201, 2, "Song Two")
+    seed_artist(conn, artist_id=3, name="Artist Three")
+    seed_channel(conn, 3, "UCFIXTURE0000000000000C3")
+    conn.commit()
+    assert discovery.eligible_artist_ids(conn) == (1,)
+
+
+def test_discover_artists_aggregates_and_isolates_failures(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+    )
+    report = discovery.discover_artists(settings, conn, [1, 999], sources=sources)
+    assert [item.artist_id for item in report.artists] == [1, 999]
+    payload = report.as_dict()
+    assert payload["artists"] == 2
+    assert payload["auto"] == 2
+    assert payload["errors"] == 1
+
+
+def test_unknown_artist_is_an_error_not_a_silent_no_op(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    with pytest.raises(ValueError):
+        discovery.discover_artist(settings, conn, 404, sources=discovery.DiscoverySources())
+
+
+def test_parse_enumerated_tolerates_missing_fields() -> None:
+    rows = discovery.parse_enumerated(
+        "aaaaaaaaaa1|Artist One - Song One|1234|212\n"
+        "aaaaaaaaaa2|Artist One - Song Two|NA|NA\n"
+        "not-enough-fields\n"
+    )
+    assert [(row.video_id, row.views, row.duration_s) for row in rows] == [
+        ("aaaaaaaaaa1", 1234, 212),
+        ("aaaaaaaaaa2", None, None),
+    ]
+
+
+def test_a_missing_tab_is_not_a_failure_and_does_not_disable_the_enumerator() -> None:
+    enumerator, _calls = scripted_enumerator(
+        videos_code=1,
+        videos_stderr="ERROR: [youtube:tab] UCFIXTURE0000000000000A1: This channel does not "
+        "have a videos tab",
+    )
+    assert enumerator.channel_videos(CHANNEL, 5) == ()
+    assert not enumerator.blocked
+
+
+def test_repeated_transport_failures_disable_the_enumerator() -> None:
+    def runner(argv: list[str], timeout_s: float) -> tuple[int, str, str]:
+        del argv, timeout_s
+        return 1, "", "ERROR: unable to download: network unreachable"
+
+    enumerator = discovery.ChannelEnumerator(
+        Path("/fixtures/bin/yt-dlp"), attempts=1, max_consecutive_failures=2, runner=runner
+    )
+    enumerator.channel_videos(CHANNEL, 5)
+    assert enumerator.blocked
+
+
+def test_a_rescan_re_scores_an_automatically_rejected_row(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    rejected = conn.execute("SELECT video_id FROM candidate WHERE status = 'rejected'").fetchall()
+    assert rejected
+    video_id = str(rejected[0]["video_id"])
+    before = int(candidates(conn)[video_id]["score"])
+    # an automatic rejection is not a human decision: re-scoring under new weights changes it
+    relaxed = settings.model_copy(update={"score_keyword_penalty": 0})
+    discovery.discover_artist(relaxed, conn, 1, sources=sources)
+    row = candidates(conn)[video_id]
+    assert int(row["score"]) > before
+    assert row["status"] == "rejected"
+
+
+def test_a_rescan_does_not_duplicate_rejection_events(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    rejected = int(
+        conn.execute("SELECT COUNT(*) FROM candidate WHERE status = 'rejected'").fetchone()[0]
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    events = int(
+        conn.execute("SELECT COUNT(*) FROM event WHERE kind = 'candidate_rejected'").fetchone()[0]
+    )
+    assert rejected == events == 1

@@ -1,0 +1,10 @@
+{
+  "id": 10,
+  "song_title": "Song One",
+  "year": 2010,
+  "directors": [{"name": "Director One", "slug": "director-one"}],
+  "sources": [
+    {"source": "youtube", "source_data": "aaaaaaaaaa1", "is_primary": true},
+    {"source": "vimeo", "source_data": 64611906, "is_primary": false}
+  ]
+}

@@ -10,6 +10,7 @@ from __future__ import annotations
 import secrets
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -17,6 +18,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
 from vibarr import channels, worker
+from vibarr.api import routes_videos
 from vibarr.api.deps import get_db, get_settings
 from vibarr.api.routes_artists import _artist_row, artist_summaries
 from vibarr.channels import UC_RE, parse_youtube_target
@@ -67,12 +69,18 @@ def artists_page(request: Request) -> HTMLResponse:
     )
 
 
+async def form_value(request: Request, key: str) -> str:
+    """Read one urlencoded form field without the ``python-multipart`` dependency."""
+    body = (await request.body()).decode("utf-8", "replace")
+    values = parse_qs(body, keep_blank_values=True)
+    return values.get(key, [""])[0].strip()
+
+
 @router.post("/artists/{artist_id}/channels", dependencies=[Depends(require_ui_auth)])
 async def add_channel_form(request: Request, artist_id: int) -> RedirectResponse:
     """Handle the override/verify form (urlencoded; no multipart dependency needed)."""
-    form = await request.form()
-    channel = str(form.get("channel") or "").strip()
-    role = str(form.get("role") or "official")
+    channel = await form_value(request, "channel")
+    role = await form_value(request, "role") or "official"
     conn = get_db(request)
     _artist_row(conn, artist_id)
     resolved = _resolve_form_channel(request, channel)
@@ -130,3 +138,72 @@ def _resolve_form_channel(request: Request, raw: str) -> str:
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail="could not resolve a canonical channel id",
     )
+
+
+@router.get("/review", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def review_page(request: Request) -> HTMLResponse:
+    """The pending review queue: score breakdown, thumbnail, approve/reject."""
+    conn = get_db(request)
+    total, rows = routes_videos.select_videos(
+        conn, status_filter="discovered", pending_only=True, limit=200
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="review.html",
+        context={"videos": [routes_videos.video_payload(row) for row in rows], "total": total},
+    )
+
+
+@router.post("/review/{video_id}/approve", dependencies=[Depends(require_ui_auth)])
+def approve_video_form(request: Request, video_id: str) -> RedirectResponse:
+    """Approve one candidate from the review queue."""
+    routes_videos.approve_video(get_db(request), video_id, actor="user")
+    return RedirectResponse(url="/ui/review", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/review/{video_id}/reject", dependencies=[Depends(require_ui_auth)])
+def reject_video_form(request: Request, video_id: str) -> RedirectResponse:
+    """Reject one candidate from the review queue."""
+    routes_videos.reject_video(get_db(request), video_id, actor="user")
+    return RedirectResponse(url="/ui/review", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/videos", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def videos_page(request: Request) -> HTMLResponse:
+    """Every discovered video with its status, score and the link-to-track action."""
+    conn = get_db(request)
+    total, rows = routes_videos.select_videos(conn, limit=500)
+    videos = [routes_videos.video_payload(row) for row in rows]
+    artist_ids = sorted({int(row["artist_id"]) for row in rows})
+    tracks_by_artist: dict[int, list[dict[str, object]]] = {}
+    for artist_id in artist_ids:
+        track_rows = conn.execute(
+            "SELECT id, title, album_title FROM track_ref WHERE artist_id = ? "
+            "ORDER BY album_title, absolute_track_number, title",
+            (artist_id,),
+        ).fetchall()
+        tracks_by_artist[artist_id] = [
+            {
+                "id": int(track["id"]),
+                "title": str(track["title"]),
+                "album_title": str(track["album_title"]) if track["album_title"] else None,
+            }
+            for track in track_rows
+        ]
+    return templates.TemplateResponse(
+        request=request,
+        name="videos.html",
+        context={"videos": videos, "total": total, "tracks_by_artist": tracks_by_artist},
+    )
+
+
+@router.post("/videos/{video_id}/relink", dependencies=[Depends(require_ui_auth)])
+async def relink_video_form(request: Request, video_id: str) -> RedirectResponse:
+    """Handle the link-to-track form (urlencoded; no multipart dependency needed)."""
+    raw_track_id = await form_value(request, "track_ref_id")
+    if not raw_track_id.isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="track_ref_id required"
+        )
+    routes_videos.relink_video(get_db(request), video_id, int(raw_track_id), actor="user")
+    return RedirectResponse(url="/ui/videos", status_code=status.HTTP_303_SEE_OTHER)

@@ -1,0 +1,1625 @@
+{
+ "version": 1,
+ "notes": "Hand-written scoring corpus (no export of any live instance: every title, channel, track and video id is invented per plan §0.8). One batch = one artist sweep, so the views median is computed exactly as discovery computes it. 'is_official' is the human ground truth: true only for an official music-video upload by/for the artist (artist, label or VEVO channel) that is not a lyric/audio/live/karaoke/cover/remix/reaction/teaser/shorts/behind-the-scenes upload. 'expect' is the hand-computed §0.5 result: score, decision band, hard rejects, keyword hits and the track the matcher must link (null when the title/duration gates refuse the link). known false positive: aaaaaaaaaa46 — an OMV-tagged upload on the artist's own channel that is a fan-made visualiser; no metadata signal distinguishes it from a music video.",
+ "batches": [
+  {
+   "batch_id": "b01",
+   "artist": "Artist One",
+   "tracks": [
+    {
+     "track_ref_id": 101,
+     "title": "Song One",
+     "album_title": "Album One",
+     "album_year": 2010,
+     "duration_s": 214,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 102,
+     "title": "Song Two",
+     "album_title": "Album One",
+     "album_year": 2010,
+     "duration_s": 198,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 103,
+     "title": "Song Three",
+     "album_title": "Album One",
+     "album_year": 2010,
+     "duration_s": 245,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 104,
+     "title": "Song Four",
+     "album_title": "Album One",
+     "album_year": 2010,
+     "duration_s": 180,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa1",
+     "title": "Artist One - Song One (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 212,
+     "published_year": null,
+     "views": 154000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 101
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa2",
+     "title": "Artist One - Song Two (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 203,
+     "published_year": null,
+     "views": 2400000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 102
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa3",
+     "title": "Artist One - Song Three (Lyric Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 245,
+     "published_year": null,
+     "views": 211000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 5,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "lyric"
+      ],
+      "track_ref_id": 103
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa4",
+     "title": "Artist One - Song Four (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 180,
+     "published_year": 2010,
+     "views": 90000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 104
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa5",
+     "title": "Artist One - Song Four (Official Audio)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 20,
+      "decision": "rejected",
+      "hard_rejects": [
+       "duration_exceeded"
+      ],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa6",
+     "title": "Random Uploader - Song One (Cover)",
+     "source": "search",
+     "channel_role": null,
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": null,
+     "views": 50000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [
+       "cover"
+      ],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa7",
+     "title": "Artist One - Song Two (Official Music Video) [8D Audio]",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 203,
+     "published_year": null,
+     "views": 800000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 20,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "8d"
+      ],
+      "track_ref_id": 102
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa63",
+     "title": "Artist One - Song One (Live at the Roundhouse)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 300,
+     "published_year": null,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [
+       "duration_exceeded"
+      ],
+      "keywords": [
+       "live"
+      ],
+      "track_ref_id": null
+     }
+    }
+   ],
+   "artist_median_views": 154000
+  },
+  {
+   "batch_id": "b02",
+   "artist": "Artist Two",
+   "tracks": [
+    {
+     "track_ref_id": 201,
+     "title": "Track A",
+     "album_title": "Album Two",
+     "album_year": 2014,
+     "duration_s": 200,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 202,
+     "title": "Track B",
+     "album_title": "Album Two",
+     "album_year": 2014,
+     "duration_s": 240,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 203,
+     "title": "Track C",
+     "album_title": "Album Two",
+     "album_year": 2014,
+     "duration_s": 180,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa8",
+     "title": "Artist Two - Track A (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 200,
+     "published_year": null,
+     "views": 1200000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 201
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa9",
+     "title": "Artist Two - Track B (Official Video) [4K]",
+     "source": "channel_enum",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 300000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 202
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa10",
+     "title": "Artist Two - Track C (Official Audio)",
+     "source": "channel_enum",
+     "channel_role": "topic",
+     "channel_approved": true,
+     "duration_s": 180,
+     "published_year": null,
+     "views": 45000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 20,
+      "decision": "rejected",
+      "hard_rejects": [
+       "role_topic"
+      ],
+      "keywords": [],
+      "track_ref_id": 203
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa11",
+     "title": "Artist Two - Track C",
+     "source": "ytmusic_omv",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 179,
+     "published_year": null,
+     "views": 2000000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 85,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 203
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa12",
+     "title": "Artist Two - Track B (Official Music Video)",
+     "source": "channel_enum",
+     "channel_role": "inferred",
+     "channel_approved": false,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 200,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 35,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 202
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa13",
+     "title": "Artist Two - Track A (Sped Up)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": null,
+     "views": 900000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "sped up"
+      ],
+      "track_ref_id": null
+     }
+    }
+   ],
+   "artist_median_views": 300000
+  },
+  {
+   "batch_id": "b03",
+   "artist": "Artist Three",
+   "tracks": [
+    {
+     "track_ref_id": 301,
+     "title": "Single One",
+     "album_title": "Album Three",
+     "album_year": 2019,
+     "duration_s": 210,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 302,
+     "title": "Single Two",
+     "album_title": "Album Three",
+     "album_year": 2019,
+     "duration_s": 195,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa14",
+     "title": "Artist Three - Single One (Clip officiel)",
+     "source": "ytmusic_omv",
+     "channel_role": "label",
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": null,
+     "views": 5000000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 301
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa15",
+     "title": "Artist Three - Single Two (Official Music Video) [Full Album]",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 300,
+     "published_year": null,
+     "views": 800000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "full album"
+      ],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa16",
+     "title": "Artist Three - Single Two (Extended Mix)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 120000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 25,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa17",
+     "title": "Artist Three - Single One (Remix)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": null,
+     "views": 60000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "remix"
+      ],
+      "track_ref_id": 301
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa18",
+     "title": "Artist Three - Single One (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": 2019,
+     "views": 120000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 65,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 301
+     }
+    }
+   ],
+   "artist_median_views": 120000
+  },
+  {
+   "batch_id": "b04",
+   "artist": "Artist Four",
+   "tracks": [
+    {
+     "track_ref_id": 401,
+     "title": "Same Name",
+     "album_title": "Album Four",
+     "album_year": 2005,
+     "duration_s": 200,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 402,
+     "title": "Same Name",
+     "album_title": "Album Four",
+     "album_year": 2005,
+     "duration_s": 202,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 403,
+     "title": "Other Song",
+     "album_title": "Album Four",
+     "album_year": 2005,
+     "duration_s": 150,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa19",
+     "title": "Artist Four - Same Name (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 201,
+     "published_year": null,
+     "views": 700000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 95,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 401
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa20",
+     "title": "Artist Four - Same Name (Lyrics)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 200,
+     "published_year": null,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 40,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 401
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa21",
+     "title": "Artist Four - Other Song (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 150,
+     "published_year": 2006,
+     "views": 250000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 403
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa22",
+     "title": "Artist Four - Other Song (Behind The Scenes)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 150,
+     "published_year": null,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 20,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    }
+   ],
+   "artist_median_views": null
+  },
+  {
+   "batch_id": "b05",
+   "artist": "Artist Five",
+   "tracks": [
+    {
+     "track_ref_id": 501,
+     "title": "Hit Song",
+     "album_title": "Album Five",
+     "album_year": 2021,
+     "duration_s": 220,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 502,
+     "title": "Deep Cut",
+     "album_title": "Album Five",
+     "album_year": 2021,
+     "duration_s": 260,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa23",
+     "title": "Artist Five - Hit Song (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 217,
+     "published_year": null,
+     "views": 120000000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 501
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa24",
+     "title": "Artist Five - Hit Song (Official Video) [Official Audio]",
+     "source": "channel_enum",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 220,
+     "published_year": null,
+     "views": 4000000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 501
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa25",
+     "title": "Artist Five - Deep Cut",
+     "source": "channel_enum",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 260,
+     "published_year": null,
+     "views": 500000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 45,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 502
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa26",
+     "title": "Artist Five - Hit Song (Karaoke Version)",
+     "source": "channel_enum",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 220,
+     "published_year": null,
+     "views": 300000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "karaoke"
+      ],
+      "track_ref_id": 501
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa27",
+     "title": "Artist Five - Hit Song (Official Music Video) (Reaction)",
+     "source": "channel_enum",
+     "channel_role": "vevo",
+     "channel_approved": true,
+     "duration_s": 220,
+     "published_year": null,
+     "views": 20000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "reaction"
+      ],
+      "track_ref_id": null
+     }
+    }
+   ],
+   "artist_median_views": 500000
+  },
+  {
+   "batch_id": "b06",
+   "artist": "Artist Six",
+   "tracks": [
+    {
+     "track_ref_id": 601,
+     "title": "Song Alpha",
+     "album_title": "Album Six",
+     "album_year": 2017,
+     "duration_s": 190,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 602,
+     "title": "Song Beta",
+     "album_title": "Album Six",
+     "album_year": 2017,
+     "duration_s": 205,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa28",
+     "title": "Artist Six - Song Alpha",
+     "source": "channel_enum",
+     "channel_role": "topic",
+     "channel_approved": true,
+     "duration_s": 190,
+     "published_year": null,
+     "views": 900000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 25,
+      "decision": "rejected",
+      "hard_rejects": [
+       "role_topic"
+      ],
+      "keywords": [],
+      "track_ref_id": 601
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa29",
+     "title": "Artist Six - Song Beta (Official Music Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 205,
+     "published_year": 2018,
+     "views": 800000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 65,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 602
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa30",
+     "title": "Artist Six - Song Alpha (AI Cover)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 190,
+     "published_year": null,
+     "views": 100000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "cover",
+       "ai"
+      ],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa31",
+     "title": "Artist Six - Song Beta (Official Video) (Shorts)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 205,
+     "published_year": null,
+     "views": 70000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "shorts"
+      ],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa32",
+     "title": "Artist Six - Song Alpha (Teaser)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 190,
+     "published_year": null,
+     "views": 300000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "teaser"
+      ],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa33",
+     "title": "Artist Six - Song Beta",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 205,
+     "published_year": null,
+     "views": 120000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 45,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 602
+     }
+    }
+   ],
+   "artist_median_views": 120000
+  },
+  {
+   "batch_id": "b07",
+   "artist": "Artist Seven",
+   "tracks": [
+    {
+     "track_ref_id": 701,
+     "title": "Brand New",
+     "album_title": "Album Seven",
+     "album_year": 2023,
+     "duration_s": 180,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa34",
+     "title": "Artist Seven - Brand New (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 180,
+     "published_year": null,
+     "views": 5000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 95,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 701
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa35",
+     "title": "Artist Seven - Completely Different Song (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 190,
+     "published_year": null,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 35,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa36",
+     "title": "Artist Seven - Brand New",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 900000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 20,
+      "decision": "rejected",
+      "hard_rejects": [
+       "duration_exceeded"
+      ],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    }
+   ],
+   "artist_median_views": null
+  },
+  {
+   "batch_id": "b08",
+   "artist": "Artist Eight",
+   "tracks": [
+    {
+     "track_ref_id": 801,
+     "title": "Old Hit",
+     "album_title": "Album Eight",
+     "album_year": 1999,
+     "duration_s": 230,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 802,
+     "title": "B-Side",
+     "album_title": "Album Eight",
+     "album_year": 1999,
+     "duration_s": 175,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa37",
+     "title": "Artist Eight - Old Hit (Official Music Video)",
+     "source": "imvdb",
+     "channel_role": null,
+     "channel_approved": true,
+     "duration_s": null,
+     "published_year": 1999,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa38",
+     "title": "Artist Eight - Old Hit",
+     "source": "imvdb",
+     "channel_role": null,
+     "channel_approved": true,
+     "duration_s": null,
+     "published_year": 1999,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 45,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa39",
+     "title": "Artist Eight - B-Side (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 175,
+     "published_year": 1999,
+     "views": 400000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 65,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 802
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa40",
+     "title": "Artist Eight - Old Hit (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 230,
+     "published_year": 2010,
+     "views": 500000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 801
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa41",
+     "title": "Artist Eight - B-Side (Official Music Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 174,
+     "published_year": 1999,
+     "views": 1000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 802
+     }
+    }
+   ],
+   "artist_median_views": 400000
+  },
+  {
+   "batch_id": "b09",
+   "artist": "Artist Nine",
+   "tracks": [
+    {
+     "track_ref_id": 901,
+     "title": "Song Nine",
+     "album_title": "Album Nine",
+     "album_year": 2012,
+     "duration_s": 200,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa42",
+     "title": "Artist Nine - Song Nine (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 200,
+     "published_year": null,
+     "views": 900000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 901
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa43",
+     "title": "Artist Nine - Song Nine (Official Video) [Live]",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 200,
+     "published_year": null,
+     "views": 800000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [
+       "live"
+      ],
+      "track_ref_id": 901
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa44",
+     "title": "Artist Nine - Song Nine (Official Music Video) [Behind The Scenes]",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 200,
+     "published_year": 2012,
+     "views": 3000000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 40,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa45",
+     "title": "Artist Nine - Song Nine",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 200,
+     "published_year": null,
+     "views": 500000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 40,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 901
+     }
+    }
+   ],
+   "artist_median_views": 800000
+  },
+  {
+   "batch_id": "b10",
+   "artist": "Artist Ten",
+   "tracks": [
+    {
+     "track_ref_id": 1001,
+     "title": "Anthem",
+     "album_title": "Album Ten",
+     "album_year": 2016,
+     "duration_s": 210,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 1002,
+     "title": "Ballad",
+     "album_title": "Album Ten",
+     "album_year": 2016,
+     "duration_s": 240,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa46",
+     "title": "Artist Ten - Anthem (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": null,
+     "views": 2000000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1001
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa47",
+     "title": "Artist Ten - Anthem (Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 211,
+     "published_year": null,
+     "views": 3000000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 85,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1001
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa48",
+     "title": "Artist Ten - Ballad",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 100000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 80,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1002
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa49",
+     "title": "Artist Ten - Ballad (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 900000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 55,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1002
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa50",
+     "title": "Artist Ten - Anthem (Official Music Video) (Live Session)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 210,
+     "published_year": null,
+     "views": 1500000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [
+       "live"
+      ],
+      "track_ref_id": 1001
+     }
+    }
+   ],
+   "artist_median_views": 1500000
+  },
+  {
+   "batch_id": "b11",
+   "artist": "Artist Eleven",
+   "tracks": [
+    {
+     "track_ref_id": 1101,
+     "title": "Edge Case",
+     "album_title": "Album Eleven",
+     "album_year": 2020,
+     "duration_s": 240,
+     "title_variants": []
+    },
+    {
+     "track_ref_id": 1102,
+     "title": "Second Wind",
+     "album_title": "Album Eleven",
+     "album_year": 2020,
+     "duration_s": 300,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa51",
+     "title": "Artist Eleven - Edge Case (MV)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 240,
+     "published_year": null,
+     "views": 40000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1101
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa52",
+     "title": "Artist Eleven - Edge Case (Official Music Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 228,
+     "published_year": null,
+     "views": 30000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 40,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa53",
+     "title": "Artist Eleven - Edge Case (Official Music Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 262,
+     "published_year": null,
+     "views": 25000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 35,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa54",
+     "title": "Artist Eleven - Second Wind (Official Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 300,
+     "published_year": null,
+     "views": null,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 55,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1102
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa55",
+     "title": "Artist Eleven - Edge Case (Official Music Video)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": null,
+     "published_year": null,
+     "views": 35000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 40,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa56",
+     "title": "Artist Eleven - Second Wind (Official Video) [Official Audio]",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 300,
+     "published_year": null,
+     "views": 60000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 60,
+      "decision": "pending",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1102
+     }
+    }
+   ],
+   "artist_median_views": 35000
+  },
+  {
+   "batch_id": "b12",
+   "artist": "Artist Twelve",
+   "tracks": [
+    {
+     "track_ref_id": 1201,
+     "title": "Echoes",
+     "album_title": "Album Twelve",
+     "album_year": 2008,
+     "duration_s": 260,
+     "title_variants": [
+      "Echoes (Reprise)"
+     ]
+    },
+    {
+     "track_ref_id": 1202,
+     "title": "Afterglow",
+     "album_title": "Album Twelve",
+     "album_year": 2008,
+     "duration_s": 190,
+     "title_variants": []
+    }
+   ],
+   "candidates": [
+    {
+     "video_id": "aaaaaaaaaa57",
+     "title": "Artist Twelve - Echoes (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 260,
+     "published_year": null,
+     "views": 700000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1201
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa58",
+     "title": "Artist Twelve - Echoes (Reprise)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 260,
+     "published_year": null,
+     "views": 120000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 45,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1201
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa59",
+     "title": "Artist Twelve - Afterglow (Official Music Video)",
+     "source": "ytmusic_omv",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 189,
+     "published_year": null,
+     "views": 300000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 100,
+      "decision": "auto",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1202
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa60",
+     "title": "Artist Twelve - Echoes (Remastered 2008)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 260,
+     "published_year": null,
+     "views": 90000,
+     "album": null,
+     "year": null,
+     "is_official": true,
+     "expect": {
+      "score": 45,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1201
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa61",
+     "title": "Artist Twelve - Afterglow (Official Video) (Teaser)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 189,
+     "published_year": null,
+     "views": 80000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 0,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [
+       "teaser"
+      ],
+      "track_ref_id": null
+     }
+    },
+    {
+     "video_id": "aaaaaaaaaa62",
+     "title": "Artist Twelve - Echoes (Official Audio)",
+     "source": "channel_enum",
+     "channel_role": "official",
+     "channel_approved": true,
+     "duration_s": 260,
+     "published_year": null,
+     "views": 40000,
+     "album": null,
+     "year": null,
+     "is_official": false,
+     "expect": {
+      "score": 40,
+      "decision": "rejected",
+      "hard_rejects": [],
+      "keywords": [],
+      "track_ref_id": 1201
+     }
+    }
+   ],
+   "artist_median_views": 90000
+  }
+ ]
+}

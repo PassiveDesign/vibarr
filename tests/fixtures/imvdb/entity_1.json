@@ -1,0 +1,26 @@
+{
+  "entity": {"id": 1, "name": "Artist One", "slug": "artist-one"},
+  "artist_videos": {
+    "total_videos": 3,
+    "videos": [
+      {
+        "id": 10,
+        "song_title": "Song One",
+        "year": 2010,
+        "artists": [{"id": 1, "name": "Artist One", "slug": "artist-one"}]
+      },
+      {
+        "id": 11,
+        "song_title": "Song Two",
+        "year": 2010,
+        "artists": [{"id": 1, "name": "Artist One", "slug": "artist-one"}]
+      },
+      {
+        "id": 12,
+        "song_title": "Song One (Live)",
+        "year": 2011,
+        "artists": [{"id": 1, "name": "Artist One", "slug": "artist-one"}]
+      }
+    ]
+  }
+}

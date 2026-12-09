@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
-from vibarr import channels, db, sync
+from vibarr import channels, db, discovery, sync
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.config import Settings
 from vibarr.log import job_context
@@ -171,6 +171,22 @@ def run_resolve_channels(
     )
 
 
+def run_discover(
+    settings: Settings, conn: sqlite3.Connection, payload: Mapping[str, object]
+) -> None:
+    """Run the M2 discovery + scoring sweep for the requested artists (or all eligible)."""
+    raw_ids = payload.get("artist_ids")
+    artist_ids: list[int] = []
+    if isinstance(raw_ids, list):
+        artist_ids = [int(value) for value in raw_ids if isinstance(value, int)]
+    if not artist_ids:
+        artist_ids = list(discovery.eligible_artist_ids(conn))
+    report = discovery.discover_artists(settings, conn, artist_ids)
+    summary = report.as_dict()
+    summary.pop("per_artist", None)
+    logger.info("discovery finished", extra={"event": "discovery_finished", **summary})
+
+
 def _musicbrainz() -> MusicBrainzAdapter:
     from vibarr.adapters.base import HttpJsonTransport
     from vibarr.adapters.musicbrainz import MusicBrainzAdapter
@@ -184,6 +200,7 @@ def default_handlers() -> dict[str, Handler]:
         "sync_artists": run_sync_artists,
         "sync_tracks": run_sync_tracks,
         "resolve_channels": run_resolve_channels,
+        "discover": run_discover,
     }
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import uvicorn
 
-from vibarr import __version__, channels, db, sync, worker
+from vibarr import __version__, channels, db, discovery, sync, worker
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.api.app import create_app
@@ -148,6 +148,16 @@ def _resolve_channels(settings: Settings) -> int:
     return run_cli_job(settings, "resolve_channels", body)
 
 
+def _discover(settings: Settings, artist_ids: Sequence[int], limit: int | None) -> int:
+    def body(conn: sqlite3.Connection) -> CliResult:
+        selected = list(artist_ids) or list(discovery.eligible_artist_ids(conn))
+        if limit is not None:
+            selected = selected[:limit]
+        return discovery.discover_artists(settings, conn, selected).as_dict()
+
+    return run_cli_job(settings, "discover", body)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vibarr", description="Vibarr music-video archiver")
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -155,6 +165,18 @@ def _build_parser() -> argparse.ArgumentParser:
     subcommands.add_parser("migrate", help="apply pending database migrations and exit")
     subcommands.add_parser("sync-artists", help="import artists from Lidarr/Plex")
     subcommands.add_parser("resolve-channels", help="resolve artist channels")
+    discover = subcommands.add_parser(
+        "discover", help="discover, score and queue music-video candidates"
+    )
+    discover.add_argument(
+        "--artist-id",
+        dest="artist_id",
+        type=int,
+        action="append",
+        default=None,
+        help="restrict the sweep to this artist id (repeatable)",
+    )
+    discover.add_argument("--limit", type=int, default=None, help="sweep at most N artists")
     subcommands.add_parser("sweep", help="download approved videos (M3)")
     upgrade = subcommands.add_parser(
         "upgrade-ytdlp", help="install a newer yt-dlp under /config (M3)"
@@ -191,6 +213,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "resolve-channels":
         return _resolve_channels(settings)
+
+    if command == "discover":
+        return _discover(settings, tuple(args.artist_id or ()), args.limit)
 
     milestone = _IMPLEMENTED_IN.get(command, "a later milestone")
     print(f"{command}: implemented in {milestone}", file=sys.stderr)

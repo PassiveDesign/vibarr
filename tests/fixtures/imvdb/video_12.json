@@ -1,0 +1,10 @@
+{
+  "id": 12,
+  "song_title": "Song One (Live)",
+  "year": 2011,
+  "directors": [{"name": "Director Two", "slug": "director-two"}],
+  "sources": [
+    {"source": "youtube", "source_data": "aaaaaaaaaa9", "is_primary": false},
+    {"source": "vimeo", "source_data": 64611907, "is_primary": true}
+  ]
+}

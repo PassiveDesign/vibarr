@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Review queue — Vibarr{% endblock %}
+{% block content %}
+<h1>Review queue <span class="muted">({{ total }} pending)</span></h1>
+<p class="muted">
+  Candidates scored between the review floor and the auto-accept threshold. Search-sourced
+  and unapproved-channel rows always land here, whatever they score.
+</p>
+
+{% if videos %}
+<ul class="review-list">
+  {% for video in videos %}
+  <li class="review-card" id="video-{{ video.video_id }}">
+    <div class="review-head">
+      {% if video.thumb_url %}
+      <img class="thumb" src="{{ video.thumb_url }}" alt="" loading="lazy" />
+      {% endif %}
+      <div class="review-title">
+        <h2>{{ video.title }}</h2>
+        <p class="muted">
+          {{ video.artist }}{% if video.album %} — {{ video.album }}{% endif %}
+          {% if video.year %} ({{ video.year }}){% endif %}
+        </p>
+        <p class="muted">
+          <a href="https://www.youtube.com/watch?v={{ video.video_id }}" rel="noreferrer">{{ video.video_id }}</a>
+          · {{ video.duration_s or '?' }} s
+          · {{ video.views if video.views is not none else 'views unknown' }}
+          {% if video.candidate %} · source {{ video.candidate.source }}{% endif %}
+        </p>
+      </div>
+      <div class="score score-{{ 'auto' if (video.score or 0) >= 80 else 'review' }}">
+        <span class="score-value">{{ video.score }}</span>
+        <span class="score-label">score</span>
+      </div>
+    </div>
+
+    <div class="track-match">
+      {% if video.track_ref_id %}
+        linked to <strong>{{ video.track_title }}</strong>
+        {% if video.match_confidence is not none %}
+          <span class="muted">confidence {{ '%.2f'|format(video.match_confidence) }}</span>
+        {% endif %}
+        {% if video.version_note %}<span class="muted">{{ video.version_note }}</span>{% endif %}
+      {% else %}
+        <span class="warn">unlinked</span> — no track passed the title + duration gates; use
+        “Videos → link to track” to attach it. Nothing is guessed.
+      {% endif %}
+    </div>
+
+    {% if video.signals %}
+    <table class="signals">
+      <thead>
+        <tr><th>signal</th><th>detail</th><th class="num">points</th></tr>
+      </thead>
+      <tbody>
+        {% set s = video.signals %}
+        <tr><td>source match</td><td>{{ s.source_match.via or '—' }}</td><td class="num">{{ s.source_match.points }}</td></tr>
+        <tr><td>channel role</td><td>{{ s.channel_role.role or '—' }}</td><td class="num">{{ s.channel_role.points }}</td></tr>
+        <tr><td>official marker</td><td>{{ s.official_marker.matched or '—' }}</td><td class="num">{{ s.official_marker.points }}</td></tr>
+        <tr>
+          <td>duration</td>
+          <td>
+            {% if s.duration.delta_s is not none %}
+              video {{ s.duration.video_s }} s vs track {{ s.duration.track_s }} s
+              (Δ {{ s.duration.delta_s }} s, ±{{ s.duration.band }} band)
+            {% else %}no track duration to compare{% endif %}
+          </td>
+          <td class="num">{{ s.duration.points }}</td>
+        </tr>
+        <tr>
+          <td>release year</td>
+          <td>{{ s.release_year.published_year or '?' }} vs album {{ s.release_year.album_year or '?' }}</td>
+          <td class="num">{{ s.release_year.points }}</td>
+        </tr>
+        <tr>
+          <td>views</td>
+          <td>{{ s.views.video_views if s.views.video_views is not none else 'unknown' }} vs artist median
+            {{ s.views.artist_median if s.views.artist_median is not none else 'unknown' }}</td>
+          <td class="num">{{ s.views.points }}</td>
+        </tr>
+        <tr>
+          <td>keywords</td>
+          <td>{{ s.keywords.hits|join(', ') if s.keywords.hits else 'none' }}</td>
+          <td class="num">{{ s.keywords.points }}</td>
+        </tr>
+        {% if s.hard_rejects %}
+        <tr class="hard-reject"><td>hard rejects</td><td>{{ s.hard_rejects|join(', ') }}</td><td class="num"></td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    <div class="actions">
+      <form method="post" action="/ui/review/{{ video.video_id }}/approve">
+        <button type="submit" class="primary">Approve</button>
+      </form>
+      <form method="post" action="/ui/review/{{ video.video_id }}/reject">
+        <button type="submit">Reject</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">Nothing pending. Run <code>python -m vibarr.cli discover</code> to sweep the artists.</p>
+{% endif %}
+{% endblock %}

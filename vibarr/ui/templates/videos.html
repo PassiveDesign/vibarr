@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Videos — Vibarr{% endblock %}
+{% block content %}
+<h1>Videos <span class="muted">({{ total }} discovered)</span></h1>
+
+{% if videos %}
+<table class="videos">
+  <thead>
+    <tr>
+      <th></th>
+      <th>title</th>
+      <th>artist</th>
+      <th>status</th>
+      <th class="num">score</th>
+      <th>decision</th>
+      <th>track</th>
+      <th>link to track</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for video in videos %}
+    <tr id="video-{{ video.video_id }}">
+      <td>
+        {% if video.thumb_url %}
+        <img class="thumb small" src="{{ video.thumb_url }}" alt="" loading="lazy" />
+        {% endif %}
+      </td>
+      <td>
+        <a href="https://www.youtube.com/watch?v={{ video.video_id }}" rel="noreferrer">{{ video.title }}</a>
+        <div class="muted">{{ video.video_id }}</div>
+      </td>
+      <td>{{ video.artist }}</td>
+      <td><span class="status">{{ video.status }}</span></td>
+      <td class="num">{{ video.score if video.score is not none else '—' }}</td>
+      <td>{{ video.decision or 'pending' }}</td>
+      <td>
+        {% if video.track_ref_id %}
+          {{ video.track_title }}
+          {% if video.match_confidence is not none %}
+            <div class="muted">confidence {{ '%.2f'|format(video.match_confidence) }}</div>
+          {% endif %}
+        {% else %}
+          <span class="warn">unlinked</span>
+        {% endif %}
+      </td>
+      <td>
+        {% set tracks = tracks_by_artist.get(video.artist_id, []) %}
+        {% if tracks %}
+        <form method="post" action="/ui/videos/{{ video.video_id }}/relink" class="relink">
+          <select name="track_ref_id" required>
+            {% for track in tracks %}
+            <option value="{{ track.id }}" {% if track.id == video.track_ref_id %}selected{% endif %}>
+              {{ track.title }}{% if track.album_title %} — {{ track.album_title }}{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="small">Link</button>
+        </form>
+        {% else %}
+        <span class="muted">no imported tracks</span>
+        {% endif %}
+        <div class="actions">
+          {% if video.decision != 'approved' %}
+          <form method="post" action="/ui/review/{{ video.video_id }}/approve">
+            <button type="submit" class="small">Approve</button>
+          </form>
+          {% endif %}
+          {% if video.decision != 'rejected' %}
+          <form method="post" action="/ui/review/{{ video.video_id }}/reject">
+            <button type="submit" class="small">Reject</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No videos discovered yet. Run <code>python -m vibarr.cli discover</code>.</p>
+{% endif %}
+{% endblock %}

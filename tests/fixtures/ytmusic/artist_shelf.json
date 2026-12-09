@@ -1,0 +1,44 @@
+{
+  "name": "Artist One",
+  "channelId": "UCFIXTURE0000000000000A1",
+  "description": "Invented artist for fixture replay.",
+  "videos": {
+    "browseId": "VLPLFIXTUREVIDEOS0001",
+    "params": "fixture-params",
+    "results": [
+      {
+        "videoId": "aaaaaaaaaa1",
+        "title": "Artist One - Song One (Official Music Video)",
+        "views": "1,234",
+        "thumbnails": [
+          {"url": "https://example.test/thumb/aaaaaaaaaa1-120.jpg", "width": 120, "height": 90},
+          {"url": "https://example.test/thumb/aaaaaaaaaa1-320.jpg", "width": 320, "height": 180}
+        ],
+        "playlistId": "PLFIXTUREALBUM0001",
+        "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}]
+      },
+      {
+        "videoId": "aaaaaaaaaa2",
+        "title": "Artist One - Song Two (Official Video)",
+        "views": "2.4B",
+        "thumbnails": [
+          {"url": "https://example.test/thumb/aaaaaaaaaa2-320.jpg", "width": 320, "height": 180}
+        ],
+        "playlistId": "PLFIXTUREALBUM0001",
+        "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}]
+      },
+      {
+        "videoId": "aaaaaaaaaa3",
+        "title": "Artist One - Song Three",
+        "views": "211K",
+        "thumbnails": [
+          {"url": "https://example.test/thumb/aaaaaaaaaa3-320.jpg", "width": 320, "height": 180}
+        ],
+        "playlistId": null,
+        "artists": [{"name": "Artist One", "id": "UCFIXTURE0000000000000A1"}]
+      }
+    ]
+  },
+  "songs": {"browseId": "VLPLFIXTURESONGS0001", "results": []},
+  "albums": {"browseId": "VLPLFIXTUREALBUMS001", "results": []}
+}
