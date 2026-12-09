@@ -1,8 +1,9 @@
 """FastAPI application factory.
 
 The lifespan loads settings, configures JSON logging, migrates the database, cleans up
-partial files left by a previous run and resolves the yt-dlp binary.  Everything a later
-milestone adds hangs off this factory.
+partial files left by a previous run, resolves the yt-dlp binary and (outside tests)
+re-queues orphaned jobs, starts the job worker and registers the six-hour refresh.
+Everything a later milestone adds hangs off this factory.
 """
 
 from __future__ import annotations
@@ -11,15 +12,22 @@ import logging
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
 
 from vibarr import __version__, db, storage
-from vibarr.api import deps, metrics
+from vibarr.api import deps, metrics, routes_artists
 from vibarr.config import Settings, load_settings, startup_warnings
 from vibarr.log import bind_role, configure_logging
+from vibarr.scheduler import ArtistRefreshScheduler, refresh_configured
+from vibarr.ui import routes as ui_routes
+from vibarr.worker import Worker, requeue_running
 
 logger = logging.getLogger("vibarr.api")
+
+_STATIC_DIR = Path(ui_routes.__file__).parent / "static"
 
 
 def _ytdlp_version(settings: Settings) -> str:
@@ -43,8 +51,13 @@ def _ytdlp_version(settings: Settings) -> str:
     return output.splitlines()[0].strip()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    """Build the application.  Tests pass an explicit ``Settings``; the container uses env."""
+def create_app(settings: Settings | None = None, *, enable_background: bool = False) -> FastAPI:
+    """Build the application.
+
+    Tests pass an explicit ``Settings`` and leave background services off; ``cli serve``
+    passes ``enable_background=True`` so the worker and the six-hour refresh run in the
+    container.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -69,6 +82,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = runtime
         app.state.db = conn
         app.state.ytdlp_version = ytdlp_version
+
+        scheduler: ArtistRefreshScheduler | None = None
+        worker_thread: Worker | None = None
+        if enable_background:
+            requeued = requeue_running(conn)
+            worker_thread = Worker(runtime)
+            worker_thread.start()
+            if refresh_configured(runtime):
+                scheduler = ArtistRefreshScheduler(runtime)
+                scheduler.start()
+            else:
+                logger.info(
+                    "artist refresh not scheduled: no artist source configured",
+                    extra={"event": "scheduler_disabled", "requeued_jobs": requeued},
+                )
+
         logger.info(
             "startup complete",
             extra={
@@ -76,15 +105,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "migrations_applied": applied,
                 "partial_files_removed": len(removals),
                 "ytdlp": ytdlp_version,
+                "worker": worker_thread is not None,
+                "scheduler": scheduler is not None,
             },
         )
         try:
             yield
         finally:
+            if scheduler is not None:
+                scheduler.shutdown()
+            if worker_thread is not None:
+                worker_thread.stop()
             conn.close()
 
     app = FastAPI(title="Vibarr", version=__version__, lifespan=lifespan)
     app.include_router(metrics.router)
+    app.include_router(routes_artists.router)
+    app.include_router(ui_routes.router)
+    app.mount("/ui/static", StaticFiles(directory=_STATIC_DIR), name="ui-static")
 
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, str]:

@@ -1,0 +1,20 @@
+[
+  {
+    "id": 21,
+    "artistId": 2,
+    "albumId": 6,
+    "foreignRecordingId": "00000000-0000-0000-0000-000000000201",
+    "title": "Track Two",
+    "duration": 201000,
+    "absoluteTrackNumber": 1,
+    "hasFile": true,
+    "trackFileId": 201,
+    "trackFile": {
+      "id": 201,
+      "artistId": 2,
+      "albumId": 6,
+      "size": 11111111,
+      "path": "/music/Artist Two/Album Two (2012)/Artist Two - Album Two - 01 - Track Two.flac"
+    }
+  }
+]

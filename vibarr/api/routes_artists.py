@@ -1,0 +1,244 @@
+"""Artist API: listing with per-artist counts, channel override/approval, sync, stats.
+
+All routes sit behind the ``X-Api-Key`` guard (plan §0.4).  Counts that belong to later
+milestones (downloads, unlinks, failures) are computed from the ``video`` table, so they are
+honest zeros at M1 and stay correct as M2/M3 populate it.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping
+from typing import cast
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict
+
+from vibarr import channels, worker
+from vibarr.api.deps import get_db, get_settings, require_api_key
+from vibarr.channels import UC_RE, parse_youtube_target
+from vibarr.models import ChannelRole
+
+router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
+
+VIDEO_STATUSES: tuple[str, ...] = (
+    "discovered",
+    "queued",
+    "downloading",
+    "downloaded",
+    "unlinked",
+    "failed",
+    "skipped",
+    "rejected",
+)
+CANDIDATE_STATUSES: tuple[str, ...] = ("pending", "auto", "approved", "rejected")
+JOB_STATES: tuple[str, ...] = ("queued", "running", "done", "failed", "cancelled", "dead")
+
+
+class ChannelRequest(BaseModel):
+    """Operator-supplied channel: a canonical id or any YouTube URL to resolve."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    channel_id: str | None = None
+    url: str | None = None
+    role: ChannelRole = "official"
+    verified: bool = True
+
+
+def _count_map(conn: sqlite3.Connection, sql: str) -> dict[str, int]:
+    return {str(row[0]): int(row[1]) for row in conn.execute(sql).fetchall()}
+
+
+def _group_counts(conn: sqlite3.Connection, sql: str) -> dict[int, dict[str, int]]:
+    grouped: dict[int, dict[str, int]] = {}
+    for row in conn.execute(sql).fetchall():
+        grouped.setdefault(int(row[0]), {})[str(row[1])] = int(row[2])
+    return grouped
+
+
+def channel_payload(row: sqlite3.Row | Mapping[str, object]) -> dict[str, object]:
+    """JSON shape shared by the API and the UI."""
+    return {
+        "id": int(cast(int, row["id"])),
+        "channel_id": str(row["channel_id"]),
+        "url": str(row["url"]) if row["url"] is not None else None,
+        "role": str(row["role"]),
+        "verified": bool(row["verified"]),
+        "source": str(row["source"]),
+        "approved_by": str(row["approved_by"]) if row["approved_by"] is not None else None,
+        "added_at": str(row["added_at"]),
+    }
+
+
+def artist_summaries(conn: sqlite3.Connection) -> list[dict[str, object]]:
+    """Every artist with its channel list and found/downloaded/unlinked/failed counts."""
+    video_counts = _group_counts(
+        conn, "SELECT artist_id, status, COUNT(*) FROM video GROUP BY artist_id, status"
+    )
+    channel_rows: dict[int, list[dict[str, object]]] = {}
+    for row in conn.execute(
+        "SELECT id, artist_id, channel_id, url, role, verified, source, approved_by, added_at "
+        "FROM artist_channel ORDER BY artist_id, id"
+    ).fetchall():
+        channel_rows.setdefault(int(row["artist_id"]), []).append(channel_payload(row))
+
+    summaries: list[dict[str, object]] = []
+    for row in conn.execute("SELECT * FROM artist ORDER BY name").fetchall():
+        artist_id = int(row["id"])
+        per_status = video_counts.get(artist_id, {})
+        artist_channels = channel_rows.get(artist_id, [])
+        summaries.append(
+            {
+                "id": artist_id,
+                "name": str(row["name"]),
+                "mbid": str(row["mbid"]) if row["mbid"] is not None else None,
+                "enabled": bool(row["enabled"]),
+                "monitored": bool(row["monitored"]),
+                "has_track_files": bool(row["has_track_files"]),
+                "last_synced_at": (
+                    str(row["last_synced_at"]) if row["last_synced_at"] is not None else None
+                ),
+                "counts": {
+                    "found": sum(per_status.values()),
+                    "downloaded": per_status.get("downloaded", 0),
+                    "unlinked": per_status.get("unlinked", 0),
+                    "failed": per_status.get("failed", 0),
+                },
+                "channels": artist_channels,
+                "channel_counts": {
+                    "total": len(artist_channels),
+                    "verified": sum(
+                        1
+                        for channel in artist_channels
+                        if channel["verified"] and channel["role"] != "inferred"
+                    ),
+                    "inferred": sum(
+                        1 for channel in artist_channels if channel["role"] == "inferred"
+                    ),
+                },
+            }
+        )
+    return summaries
+
+
+def _artist_row(conn: sqlite3.Connection, artist_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT id, name FROM artist WHERE id = ?", (artist_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="artist not found")
+    return cast(sqlite3.Row, row)
+
+
+def _resolve_request_channel(request: Request, body: ChannelRequest) -> str:
+    settings = get_settings(request)
+    raw = (body.channel_id or body.url or "").strip()
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="channel_id or url is required",
+        )
+    if UC_RE.match(raw):
+        return raw
+    target = parse_youtube_target(raw)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="not a YouTube channel URL"
+        )
+    if target.channel_id is not None:
+        return target.channel_id
+    if target.probe_url is not None:
+        resolved = channels.build_probe(settings).resolve(target.probe_url).channel_id
+        if resolved is not None:
+            return resolved
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail="could not resolve a canonical channel id",
+    )
+
+
+@router.get("/artists")
+def list_artists(request: Request) -> list[dict[str, object]]:
+    """Every connected artist, with counts and channels."""
+    return artist_summaries(get_db(request))
+
+
+@router.get("/artists/{artist_id}/channels")
+def list_artist_channels(request: Request, artist_id: int) -> dict[str, object]:
+    """Every channel row for one artist."""
+    conn = get_db(request)
+    _artist_row(conn, artist_id)
+    return {
+        "artist_id": artist_id,
+        "channels": [channel_payload(row) for row in _channel_rows(conn, artist_id)],
+    }
+
+
+@router.post("/artists/{artist_id}/channels", status_code=status.HTTP_201_CREATED)
+def add_artist_channel(request: Request, artist_id: int, body: ChannelRequest) -> dict[str, object]:
+    """Add, override or verify a channel.  Operator input always wins over seeds."""
+    conn = get_db(request)
+    _artist_row(conn, artist_id)
+    channel_id = _resolve_request_channel(request, body)
+    channels.add_channel(
+        conn,
+        artist_id=artist_id,
+        channel_id=channel_id,
+        role=body.role,
+        source="override",
+        verified=body.verified,
+        approved_by="user",
+        url=channels.canonical_channel_url(channel_id),
+    )
+    row = conn.execute(
+        "SELECT id, artist_id, channel_id, url, role, verified, source, approved_by, added_at "
+        "FROM artist_channel WHERE artist_id = ? AND channel_id = ?",
+        (artist_id, channel_id),
+    ).fetchone()
+    return {"artist_id": artist_id, "channel": channel_payload(row) if row is not None else None}
+
+
+@router.post("/artists/{artist_id}/sync", status_code=status.HTTP_202_ACCEPTED)
+def sync_artist(request: Request, artist_id: int) -> dict[str, object]:
+    """Queue a track refresh for one artist."""
+    conn = get_db(request)
+    _artist_row(conn, artist_id)
+    job_id = worker.enqueue(conn, "sync_tracks", {"artist_id": artist_id})
+    return {"artist_id": artist_id, "job_id": job_id, "status": "queued"}
+
+
+@router.get("/stats")
+def stats(request: Request) -> dict[str, object]:
+    """Exact shape from plan §M1.4 — pure COUNTs, no operator data."""
+    conn = get_db(request)
+    artists = conn.execute(
+        "SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM artist"
+    ).fetchone()
+    video_totals = _count_map(conn, "SELECT status, COUNT(*) FROM video GROUP BY status")
+    candidate_totals = _count_map(conn, "SELECT status, COUNT(*) FROM candidate GROUP BY status")
+    job_totals = _count_map(conn, "SELECT state, COUNT(*) FROM job GROUP BY state")
+    videos_total = conn.execute("SELECT COUNT(*) FROM video").fetchone()[0]
+    candidates_total = conn.execute("SELECT COUNT(*) FROM candidate").fetchone()[0]
+    jobs_total = conn.execute("SELECT COUNT(*) FROM job").fetchone()[0]
+    return {
+        "artists": {"total": int(artists["total"]), "enabled": int(artists["enabled"])},
+        "videos": {
+            "total": int(videos_total),
+            "by_status": {name: video_totals.get(name, 0) for name in VIDEO_STATUSES},
+        },
+        "candidates": {
+            "total": int(candidates_total),
+            "by_status": {name: candidate_totals.get(name, 0) for name in CANDIDATE_STATUSES},
+        },
+        "jobs": {
+            "total": int(jobs_total),
+            "by_state": {name: job_totals.get(name, 0) for name in JOB_STATES},
+        },
+    }
+
+
+def _channel_rows(conn: sqlite3.Connection, artist_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT id, artist_id, channel_id, url, role, verified, source, approved_by, added_at "
+        "FROM artist_channel WHERE artist_id = ? ORDER BY id",
+        (artist_id,),
+    ).fetchall()

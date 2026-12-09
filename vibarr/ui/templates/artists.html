@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Artists — Vibarr{% endblock %}
+{% block content %}
+<h1>Artists <span class="muted">({{ total }} connected)</span></h1>
+
+{% if artists %}
+<ul class="artist-grid">
+  {% for artist in artists %}
+  <li class="artist-card" id="artist-{{ artist.id }}">
+    <div class="artist-head">
+      <h2>{{ artist.name }}</h2>
+      <span class="status {{ 'on' if artist.enabled else 'off' }}">
+        {{ 'enabled' if artist.enabled else 'disabled' }}
+      </span>
+    </div>
+    <p class="mbid muted">{{ artist.mbid or 'no MBID' }}</p>
+
+    <dl class="counts">
+      <div><dt>found</dt><dd>{{ artist.counts.found }}</dd></div>
+      <div><dt>downloaded</dt><dd>{{ artist.counts.downloaded }}</dd></div>
+      <div><dt>unlinked</dt><dd>{{ artist.counts.unlinked }}</dd></div>
+      <div><dt>failed</dt><dd>{{ artist.counts.failed }}</dd></div>
+    </dl>
+
+    <h3>Channels</h3>
+    {% if artist.channels %}
+    <ul class="channels">
+      {% for channel in artist.channels %}
+      <li class="channel">
+        <span class="role role-{{ channel.role }}">{{ channel.role }}</span>
+        <a href="{{ channel.url }}" rel="noreferrer">{{ channel.channel_id }}</a>
+        <span class="muted">{{ channel.source }}</span>
+        {% if channel.verified and channel.role != 'inferred' %}
+          <span class="ok">verified</span>
+        {% elif channel.role == 'inferred' %}
+          <span class="warn">inferred — needs approval</span>
+          <form method="post" action="/ui/artists/{{ artist.id }}/channels/{{ channel.channel_id }}/approve">
+            <button type="submit" class="small">Approve</button>
+          </form>
+        {% else %}
+          <span class="warn">unverified</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">no channel resolved yet</p>
+    {% endif %}
+
+    <form class="override" method="post" action="/ui/artists/{{ artist.id }}/channels">
+      <label>
+        channel URL or UC id
+        <input name="channel" required placeholder="https://www.youtube.com/@artist" />
+      </label>
+      <label>
+        role
+        <select name="role">
+          <option value="official">official</option>
+          <option value="vevo">vevo</option>
+          <option value="topic">topic</option>
+          <option value="label">label</option>
+          <option value="inferred">inferred</option>
+        </select>
+      </label>
+      <button type="submit">Add / override</button>
+    </form>
+
+    <form method="post" action="/ui/artists/{{ artist.id }}/sync">
+      <button type="submit" class="small">Refresh tracks</button>
+    </form>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No artists imported yet. Run <code>python -m vibarr.cli sync-artists</code>.</p>
+{% endif %}
+{% endblock %}

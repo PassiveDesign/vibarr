@@ -1,0 +1,20 @@
+[
+  {
+    "id": 41,
+    "artistId": 4,
+    "albumId": 8,
+    "foreignRecordingId": "00000000-0000-0000-0000-000000000401",
+    "title": "Track Four",
+    "duration": 180000,
+    "absoluteTrackNumber": 1,
+    "hasFile": true,
+    "trackFileId": 401,
+    "trackFile": {
+      "id": 401,
+      "artistId": 4,
+      "albumId": 8,
+      "size": 9999999,
+      "path": "/music/Artist Four/Album Four (2015)/Artist Four - Album Four - 01 - Track Four.flac"
+    }
+  }
+]

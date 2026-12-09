@@ -1,0 +1,10 @@
+[
+  {
+    "id": 102,
+    "artistId": 1,
+    "albumId": 5,
+    "size": 23456789,
+    "dateAdded": "2026-01-01T00:00:00Z",
+    "path": "/music/Artist One/Album One (2010)/Artist One - Album One - 02 - Track Two.flac"
+  }
+]

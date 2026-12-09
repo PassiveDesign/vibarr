@@ -1,0 +1,42 @@
+[
+  {
+    "id": 11,
+    "artistId": 1,
+    "albumId": 5,
+    "foreignRecordingId": "00000000-0000-0000-0000-000000000101",
+    "title": "Track One",
+    "duration": 215000,
+    "absoluteTrackNumber": 1,
+    "hasFile": true,
+    "trackFileId": 101,
+    "trackFile": {
+      "id": 101,
+      "artistId": 1,
+      "albumId": 5,
+      "size": 12345678,
+      "path": "/music/Artist One/Album One (2010)/Artist One - Album One - 01 - Track One.flac"
+    }
+  },
+  {
+    "id": 12,
+    "artistId": 1,
+    "albumId": 5,
+    "foreignRecordingId": "00000000-0000-0000-0000-000000000102",
+    "title": "Track Two",
+    "duration": 198000,
+    "absoluteTrackNumber": 2,
+    "hasFile": true,
+    "trackFileId": 102
+  },
+  {
+    "id": 13,
+    "artistId": 1,
+    "albumId": 5,
+    "foreignRecordingId": "00000000-0000-0000-0000-000000000103",
+    "title": "Track Three",
+    "duration": 240000,
+    "absoluteTrackNumber": 3,
+    "hasFile": false,
+    "trackFileId": 0
+  }
+]

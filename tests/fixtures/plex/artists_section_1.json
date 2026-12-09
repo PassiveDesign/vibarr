@@ -1,0 +1,28 @@
+{
+  "MediaContainer": {
+    "size": 2,
+    "Metadata": [
+      {
+        "ratingKey": "901",
+        "title": "Artist Two",
+        "Guid": [
+          {
+            "id": "mbid://00000000-0000-0000-0000-000000000002"
+          },
+          {
+            "id": "plex://artist/5d0000000000000000000002"
+          }
+        ]
+      },
+      {
+        "ratingKey": "902",
+        "title": "Artist One",
+        "Guid": [
+          {
+            "id": "plex://artist/5d0000000000000000000001"
+          }
+        ]
+      }
+    ]
+  }
+}

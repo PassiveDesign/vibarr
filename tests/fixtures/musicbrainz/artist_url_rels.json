@@ -1,0 +1,24 @@
+{
+  "id": "00000000-0000-0000-0000-000000000004",
+  "name": "Artist Four",
+  "relations": [
+    {
+      "type": "youtube",
+      "url": {
+        "resource": "https://music.youtube.com/channel/UCFIXTURE0000000000000A4"
+      }
+    },
+    {
+      "type": "youtube music",
+      "url": {
+        "resource": "https://www.youtube.com/channel/UCFIXTURE0000000000000A5"
+      }
+    },
+    {
+      "type": "official homepage",
+      "url": {
+        "resource": "https://example.test/artist-four"
+      }
+    }
+  ]
+}

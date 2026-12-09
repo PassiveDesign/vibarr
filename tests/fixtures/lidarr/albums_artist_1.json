@@ -1,0 +1,10 @@
+[
+  {
+    "id": 5,
+    "artistId": 1,
+    "title": "Album One",
+    "albumType": "Album",
+    "monitored": true,
+    "releaseDate": "2010-05-01T00:00:00Z"
+  }
+]

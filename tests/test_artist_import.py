@@ -1,0 +1,330 @@
+"""Artist import end-to-end: fixtures → SQLite → API/UI, plus the worker state machine."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from vibarr import db, sync, worker
+from vibarr.adapters.base import AdapterError
+from vibarr.adapters.lidarr import LidarrAdapter
+from vibarr.adapters.plex import PlexAdapter
+from vibarr.api.app import create_app
+from vibarr.config import Settings, load_settings
+
+LIDARR_FIXTURES = Path(__file__).parent / "fixtures" / "lidarr"
+PLEX_FIXTURES = Path(__file__).parent / "fixtures" / "plex"
+CID_ONE = "UCFIXTURE0000000000000A1"
+CID_TWO = "UCFIXTURE0000000000000A2"
+API_KEY = "test-api-key"
+
+
+def make_settings(tmp_path: Path, **overrides: str) -> Settings:
+    environ = {
+        "VIBARR_DB_PATH": str(tmp_path / "config" / "vibarr.db"),
+        "VIBARR_MUSIC_DIR": "/music",
+        "VIBARR_MUSICVIDEOS_DIR": str(tmp_path / "musicvideos"),
+        "VIBARR_API_KEY": API_KEY,
+        **overrides,
+    }
+    return load_settings(environ)
+
+
+def make_conn(settings: Settings) -> sqlite3.Connection:
+    db.migrate(settings.db_path)
+    return db.connect(settings.db_path)
+
+
+def run_lidarr_import(settings: Settings) -> sync.SyncReport:
+    conn = make_conn(settings)
+    try:
+        return sync.sync_all(settings, conn, lidarr=LidarrAdapter.from_fixtures(LIDARR_FIXTURES))
+    finally:
+        conn.close()
+
+
+def artist_rows(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    return {
+        str(row["name"]): row
+        for row in conn.execute("SELECT * FROM artist ORDER BY name").fetchall()
+    }
+
+
+def test_import_stores_artists_and_only_file_backed_tracks(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    report = run_lidarr_import(settings)
+    assert report.artists_seen == 4
+    assert report.artists_inserted == 4
+    assert report.tracks_inserted == 4
+    assert report.tracks_skipped_fileless == 1
+    assert report.tracks_skipped_no_path == 0
+
+    conn = make_conn(settings)
+    artists = artist_rows(conn)
+    assert list(artists) == ["Artist Four", "Artist One", "Artist Three", "Artist Two"]
+    assert int(artists["Artist One"]["enabled"]) == 1
+    assert int(artists["Artist One"]["has_track_files"]) == 1
+    assert int(artists["Artist One"]["monitored"]) == 1
+    assert int(artists["Artist Two"]["enabled"]) == 1
+    # No track files + inline output ⇒ stored and visible, not swept.
+    assert int(artists["Artist Three"]["enabled"]) == 0
+    # Unmonitored in Lidarr ⇒ disabled.
+    assert int(artists["Artist Four"]["monitored"]) == 0
+    assert int(artists["Artist Four"]["enabled"]) == 0
+
+    tracks = conn.execute("SELECT * FROM track_ref ORDER BY id").fetchall()
+    assert [str(row["title"]) for row in tracks] == [
+        "Track One",
+        "Track Two",
+        "Track Two",
+        "Track Four",
+    ]
+    assert str(tracks[0]["filename"]) == "Artist One - Album One - 01 - Track One.flac"
+    assert str(tracks[0]["path"]) == (
+        "/music/Artist One/Album One (2010)/Artist One - Album One - 01 - Track One.flac"
+    )
+    assert str(tracks[1]["filename"]) == "Artist One - Album One - 02 - Track Two.flac"
+    assert int(tracks[0]["duration_ms"]) == 215000
+    assert str(tracks[0]["album_title"]) == "Album One"
+    assert int(tracks[0]["album_year"]) == 2010
+    fileless = conn.execute("SELECT id FROM track_ref WHERE lidarr_track_id = 13").fetchone()
+    assert fileless is None
+
+
+def test_import_is_idempotent(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    run_lidarr_import(settings)
+    second = run_lidarr_import(settings)
+    assert second.artists_inserted == 0
+    assert second.artists_updated == 4
+    assert second.tracks_inserted == 0
+    assert second.tracks_updated == 4
+    conn = make_conn(settings)
+    assert conn.execute("SELECT COUNT(*) FROM artist").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM track_ref").fetchone()[0] == 4
+
+
+def test_path_parity_mismatch_is_recorded(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, VIBARR_MUSIC_DIR=str(tmp_path / "music"))
+    report = run_lidarr_import(settings)
+    assert report.path_parity_failures == 4
+    conn = make_conn(settings)
+    events = conn.execute("SELECT payload_json FROM event WHERE kind = 'path_parity'").fetchall()
+    assert len(events) == 4
+    assert "music_dir" in str(events[0]["payload_json"])
+
+
+def test_skip_rule_can_be_disabled(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS="false")
+    run_lidarr_import(settings)
+    conn = make_conn(settings)
+    assert int(artist_rows(conn)["Artist Three"]["enabled"]) == 1
+
+
+def test_plex_import_maps_mbid_and_falls_back_to_name(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    sync.sync_from_lidarr(settings, conn, LidarrAdapter.from_fixtures(LIDARR_FIXTURES))
+    report = sync.sync_from_plex(settings, conn, PlexAdapter.from_fixtures(PLEX_FIXTURES))
+    conn.close()
+    assert report.artists_seen == 2
+    rows = artist_rows(make_conn(settings))
+    assert str(rows["Artist Two"]["plex_rating_key"]) == "901"
+    assert str(rows["Artist Two"]["mbid"]) == "00000000-0000-0000-0000-000000000002"
+    assert str(rows["Artist One"]["plex_rating_key"]) == "902"
+    assert str(rows["Artist One"]["mbid"]) == "00000000-0000-0000-0000-000000000001"
+
+
+def test_worker_runs_a_job_and_marks_it_done(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    seen: list[dict[str, object]] = []
+
+    def handler(_settings: Settings, _conn: sqlite3.Connection, payload: object) -> None:
+        seen.append({"payload": payload})
+
+    job_id = worker.enqueue(conn, "sync_tracks", {"artist_id": 1})
+    result_id = worker.run_once(settings, conn, {"sync_tracks": handler})  # type: ignore[dict-item]
+    assert result_id == job_id
+    row = conn.execute("SELECT state, attempts FROM job WHERE id = ?", (job_id,)).fetchone()
+    assert str(row["state"]) == "done"
+    assert int(row["attempts"]) == 1
+    assert seen
+
+
+def test_worker_failure_schedules_a_retry(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+
+    def failing(_settings: Settings, _conn: sqlite3.Connection, payload: object) -> None:
+        raise RuntimeError("boom")
+
+    job_id = worker.enqueue(conn, "sync_tracks", {"artist_id": 1})
+    worker.run_once(settings, conn, {"sync_tracks": failing})  # type: ignore[dict-item]
+    row = conn.execute(
+        "SELECT state, next_attempt_at, error FROM job WHERE id = ?", (job_id,)
+    ).fetchone()
+    assert str(row["state"]) == "failed"
+    assert row["next_attempt_at"] is not None
+    assert "RuntimeError" in str(row["error"])
+
+
+def test_requeue_running_jobs(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    job_id = worker.enqueue(conn, "sync_artists")
+    conn.execute("UPDATE job SET state = 'running' WHERE id = ?", (job_id,))
+    assert worker.requeue_running(conn) == 1
+    assert (
+        str(conn.execute("SELECT state FROM job WHERE id = ?", (job_id,)).fetchone()[0]) == "queued"
+    )
+
+
+def _seeded_client(settings: Settings) -> TestClient:
+    run_lidarr_import(settings)
+    return TestClient(create_app(settings))
+
+
+def test_api_requires_the_key(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        assert client.get("/api/artists").status_code == 401
+        assert client.get("/api/stats").status_code == 401
+        allowed = client.get("/api/artists", headers={"X-Api-Key": API_KEY})
+    assert allowed.status_code == 200
+    assert len(allowed.json()) == 4
+    first = allowed.json()[0]
+    assert {"id", "name", "enabled", "counts", "channels"} <= set(first)
+    assert first["counts"] == {"found": 0, "downloaded": 0, "unlinked": 0, "failed": 0}
+
+
+def test_stats_has_the_exact_shape(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        body = client.get("/api/stats", headers={"X-Api-Key": API_KEY}).json()
+    assert body["artists"] == {"total": 4, "enabled": 2}
+    assert body["videos"]["total"] == 0
+    assert set(body["videos"]["by_status"]) == {
+        "discovered",
+        "queued",
+        "downloading",
+        "downloaded",
+        "unlinked",
+        "failed",
+        "skipped",
+        "rejected",
+    }
+    assert body["candidates"]["total"] == 0
+    assert set(body["candidates"]["by_status"]) == {"pending", "auto", "approved", "rejected"}
+    assert body["jobs"]["total"] == 0
+    assert set(body["jobs"]["by_state"]) == {
+        "queued",
+        "running",
+        "done",
+        "failed",
+        "cancelled",
+        "dead",
+    }
+
+
+def test_channel_override_persists_across_restart(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        artists = client.get("/api/artists", headers={"X-Api-Key": API_KEY}).json()
+        artist_one = next(entry for entry in artists if entry["name"] == "Artist One")
+        created = client.post(
+            f"/api/artists/{artist_one['id']}/channels",
+            headers={"X-Api-Key": API_KEY},
+            json={"url": f"https://www.youtube.com/channel/{CID_TWO}", "role": "vevo"},
+        )
+        assert created.status_code == 201
+        channel = created.json()["channel"]
+        assert channel["channel_id"] == CID_TWO
+        assert channel["role"] == "vevo"
+        assert channel["source"] == "override"
+        assert channel["approved_by"] == "user"
+        assert channel["verified"] is True
+
+        listed = client.get(
+            f"/api/artists/{artist_one['id']}/channels", headers={"X-Api-Key": API_KEY}
+        ).json()
+        assert [entry["channel_id"] for entry in listed["channels"]] == [CID_TWO]
+
+    # A fresh application instance over the same database still sees the override.
+    with TestClient(create_app(settings)) as restarted:
+        artists = restarted.get("/api/artists", headers={"X-Api-Key": API_KEY}).json()
+        artist_one = next(entry for entry in artists if entry["name"] == "Artist One")
+        channels = artist_one["channels"]
+        assert [(entry["channel_id"], entry["source"]) for entry in channels] == [
+            (CID_TWO, "override")
+        ]
+
+
+def test_channel_post_rejects_non_youtube_url(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        artists = client.get("/api/artists", headers={"X-Api-Key": API_KEY}).json()
+        response = client.post(
+            f"/api/artists/{artists[0]['id']}/channels",
+            headers={"X-Api-Key": API_KEY},
+            json={"url": "https://vimeo.com/nope"},
+        )
+    assert response.status_code == 422
+
+
+def test_sync_endpoint_queues_a_job(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        artists = client.get("/api/artists", headers={"X-Api-Key": API_KEY}).json()
+        response = client.post(
+            f"/api/artists/{artists[0]['id']}/sync", headers={"X-Api-Key": API_KEY}
+        )
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "queued"
+    conn = make_conn(settings)
+    row = conn.execute(
+        "SELECT type, state, payload_json FROM job WHERE id = ?", (body["job_id"],)
+    ).fetchone()
+    assert str(row["type"]) == "sync_tracks"
+    assert str(row["state"]) == "queued"
+    assert "artist_id" in str(row["payload_json"])
+
+
+def test_ui_artist_grid_renders(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        response = client.get("/ui/artists")
+    assert response.status_code == 200
+    assert "Artist One" in response.text
+    assert "Artist Three" in response.text
+    assert "downloaded" in response.text
+    assert "Add / override" in response.text
+
+
+def test_ui_basic_auth_when_password_is_set(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, VIBARR_UI_PASSWORD="lan-only-password")
+    run_lidarr_import(settings)
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/ui/artists").status_code == 401
+        assert client.get("/ui/artists", auth=("vibarr", "wrong")).status_code == 401
+        allowed = client.get("/ui/artists", auth=("vibarr", "lan-only-password"))
+    assert allowed.status_code == 200
+
+
+def test_unknown_artist_is_404(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _seeded_client(settings) as client:
+        response = client.get("/api/artists/9999/channels", headers={"X-Api-Key": API_KEY})
+    assert response.status_code == 404
+
+
+def test_missing_lidarr_configuration_is_reported(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    with pytest.raises(AdapterError):
+        sync.sync_all(settings, conn)
+    conn.close()

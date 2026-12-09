@@ -35,7 +35,7 @@ vibarr = "vibarr.cli:main"
 include = ["vibarr*"]
 
 [tool.setuptools.package-data]
-vibarr = ["migrations/*.sql"]
+vibarr = ["migrations/*.sql", "ui/templates/*.html", "ui/static/*.css"]
 
 [tool.ruff]
 target-version = "py312"

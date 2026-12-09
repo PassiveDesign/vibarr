@@ -1,0 +1,72 @@
+[
+  {
+    "id": 1,
+    "artistName": "Artist One",
+    "sortName": "Artist One",
+    "foreignArtistId": "00000000-0000-0000-0000-000000000001",
+    "monitored": true,
+    "overview": "Invented artist used by the fixtures.",
+    "statistics": {
+      "albumCount": 1,
+      "trackCount": 3,
+      "trackFileCount": 2
+    },
+    "links": [
+      {
+        "name": "youtube",
+        "url": "https://www.youtube.com/channel/UCFIXTURE0000000000000A1"
+      },
+      {
+        "name": "discogs",
+        "url": "https://example.test/discogs/artist-one"
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "artistName": "Artist Two",
+    "sortName": "Artist Two",
+    "foreignArtistId": "00000000-0000-0000-0000-000000000002",
+    "monitored": true,
+    "overview": "Invented artist with a handle link.",
+    "statistics": {
+      "albumCount": 1,
+      "trackCount": 1,
+      "trackFileCount": 1
+    },
+    "links": [
+      {
+        "name": "youtube",
+        "url": "https://www.youtube.com/@ArtistTwoOfficial"
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "artistName": "Artist Three",
+    "sortName": "Artist Three",
+    "foreignArtistId": "00000000-0000-0000-0000-000000000003",
+    "monitored": true,
+    "overview": "Invented artist with no files.",
+    "statistics": {
+      "albumCount": 0,
+      "trackCount": 0,
+      "trackFileCount": 0
+    },
+    "links": []
+  },
+  {
+    "id": 4,
+    "artistName": "Artist Four",
+    "sortName": "Artist Four",
+    "foreignArtistId": "00000000-0000-0000-0000-000000000004",
+    "monitored": false,
+    "overview": "Invented artist that is not monitored.",
+    "statistics": {
+      "albumCount": 1,
+      "trackCount": 1,
+      "trackFileCount": 1
+    },
+    "links": []
+  }
+]
