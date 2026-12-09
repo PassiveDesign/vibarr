@@ -11,14 +11,16 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import uvicorn
 
-from vibarr import __version__, channels, db, discovery, sync, worker
+from vibarr import __version__, channels, db, discovery, download, sync, worker
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.api.app import create_app
@@ -28,10 +30,7 @@ from vibarr.models import JobType
 
 logger = logging.getLogger("vibarr.cli")
 
-_IMPLEMENTED_IN = {
-    "sweep": "M3",
-    "upgrade-ytdlp": "M3",
-}
+_IMPLEMENTED_IN: dict[str, str] = {}
 
 CliResult = Mapping[str, object]
 
@@ -64,10 +63,25 @@ def chown_config_dir(path: Path, puid: int, pgid: int) -> bool:
     return True
 
 
+def _on_shutdown_signal(signum: int, _frame: object) -> None:
+    """Exit 0 after the drain: uvicorn re-raises the captured signal once it has shut down.
+
+    uvicorn installs its own SIGTERM/SIGINT handlers while it serves (draining requests and
+    the lifespan shutdown, which stops the download pool within ``VIBARR_DRAIN_TIMEOUT_S``),
+    then restores the previous handlers and re-raises the captured signal.  Re-raising hits
+    *this* handler, so the container sees the plan's ``exit 0`` instead of 128+signal; an
+    early signal (before uvicorn took over) also stops the process, with nothing to drain.
+    """
+    logger.info("shutdown signal received", extra={"event": "shutdown_signal", "signal": signum})
+    raise SystemExit(0)
+
+
 def _serve(settings: Settings) -> int:
     settings.config_dir.mkdir(parents=True, exist_ok=True)
     chown_config_dir(settings.config_dir, settings.puid, settings.pgid)
     drop_privileges(settings.puid, settings.pgid)
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, _on_shutdown_signal)
     # uvicorn installs SIGTERM/SIGINT handlers and drains in-flight requests before exiting.
     uvicorn.run(
         create_app(settings, enable_background=True),
@@ -158,6 +172,54 @@ def _discover(settings: Settings, artist_ids: Sequence[int], limit: int | None) 
     return run_cli_job(settings, "discover", body)
 
 
+def _sweep(settings: Settings, artist_ids: Sequence[int], limit: int | None) -> int:
+    """Download every approved video that is not placed yet (the nightly sweep's body)."""
+
+    def body(conn: sqlite3.Connection) -> CliResult:
+        report = download.sweep(settings, conn, artist_ids=list(artist_ids) or None, limit=limit)
+        print(report.line())
+        return report.as_dict()
+
+    return run_cli_job(settings, "download", body)
+
+
+def _upgrade_ytdlp(settings: Settings, version: str | None) -> int:
+    """Install (or upgrade) yt-dlp under ``<config>/tools`` — never into the image."""
+    target = settings.config_dir / "tools"
+    target.mkdir(parents=True, exist_ok=True)
+    spec = f"yt-dlp=={version}" if version else "yt-dlp"
+    python = target / "bin" / "python"
+    if not python.exists():
+        _run([sys.executable, "-m", "venv", str(target)], timeout=120.0)
+    _run(
+        [str(python), "-m", "pip", "install", "--upgrade", "--no-cache-dir", spec],
+        timeout=600.0,
+    )
+    binary = target / "bin" / "yt-dlp"
+    resolved = settings.ytdlp_resolved
+    print(
+        json.dumps(
+            {
+                "installed": spec,
+                "binary": str(binary),
+                "resolved": str(resolved) if resolved is not None else "missing",
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0 if binary.exists() else 1
+
+
+def _run(argv: Sequence[str], *, timeout: float) -> None:
+    """Run one installer command; raise with a short reason when it fails."""
+    completed = subprocess.run(  # noqa: S603 - argv built locally
+        list(argv), capture_output=True, text=True, timeout=timeout, check=False
+    )
+    if completed.returncode != 0:
+        tail = (completed.stderr or completed.stdout or "").strip().splitlines()[-3:]
+        raise RuntimeError(f"{argv[0]} failed: {' | '.join(tail)}"[:500])
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vibarr", description="Vibarr music-video archiver")
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -177,7 +239,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="restrict the sweep to this artist id (repeatable)",
     )
     discover.add_argument("--limit", type=int, default=None, help="sweep at most N artists")
-    subcommands.add_parser("sweep", help="download approved videos (M3)")
+    sweep = subcommands.add_parser("sweep", help="download approved videos")
+    sweep.add_argument(
+        "--artist-id",
+        dest="artist_id",
+        type=int,
+        action="append",
+        default=None,
+        help="restrict the sweep to this artist id (repeatable)",
+    )
+    sweep.add_argument("--limit", type=int, default=None, help="download at most N videos")
     upgrade = subcommands.add_parser(
         "upgrade-ytdlp", help="install a newer yt-dlp under /config (M3)"
     )
@@ -216,6 +287,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "discover":
         return _discover(settings, tuple(args.artist_id or ()), args.limit)
+
+    if command == "sweep":
+        return _sweep(settings, tuple(args.artist_id or ()), args.limit)
+
+    if command == "upgrade-ytdlp":
+        return _upgrade_ytdlp(settings, args.ytdlp_version)
 
     milestone = _IMPLEMENTED_IN.get(command, "a later milestone")
     print(f"{command}: implemented in {milestone}", file=sys.stderr)

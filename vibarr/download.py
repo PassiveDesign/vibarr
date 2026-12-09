@@ -1,0 +1,1454 @@
+"""The download engine: exact argv, failure classes, staging, placement, idempotency.
+
+One download is one ``download`` job whose payload is ``{"video_id": ...}``; the job row
+carries the retry state, so a restart resumes from the queue instead of from scratch.  The
+engine itself is deliberately linear and auditable:
+
+1. **Idempotency first** — a row whose recorded path exists is skipped; a staged file (or a
+   yt-dlp archive hit) short-circuits the network.
+2. **Download into staging** — ``<musicvideos>/.staging/<video_id>/<video_id>.%(ext)s``, never
+   directly into the library, so a crash can only leave a resumable ``.part`` behind.
+3. **Faststart proof** — :mod:`vibarr.faststart` parses the top-level boxes; when ``moov`` is
+   not first, a lossless ``ffmpeg -c copy -movflags +faststart`` remux runs before placement
+   (the merge path alone does not cover the single-format ``b[ext=mp4]`` fallback).
+4. **Plex-legal placement** — :mod:`vibarr.naming` builds the filename, :mod:`vibarr.storage`
+   places it through ``.part`` + ``os.replace``, and every placement writes a ``file_placed``
+   event carrying the naming inputs so "why is this file named this?" is answerable from the
+   audit log alone.
+5. **Sidecars** — ``.nfo``, ``.info.json``, ``.description`` and ``<stem>-thumb.jpg``
+   (:mod:`vibarr.nfo`), plus embedded tags when mutagen can write them.
+
+Failures are classified from yt-dlp's output tail into the plan's six classes
+(``geo_blocked``, ``members_only``, ``removed``, ``age_gated``, ``bot_check``, ``no_stream``);
+``bot_check`` never retries and tells the operator to mount ``cookies.txt``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
+from collections import Counter, deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final, Literal, Protocol, cast
+from zoneinfo import ZoneInfo
+
+from vibarr import db, faststart, naming, nfo, storage, worker
+from vibarr.adapters.base import HttpJsonTransport
+from vibarr.adapters.imvdb import ImvdbAdapter, ImvdbVideo, entity_id_map
+from vibarr.adapters.ytdlp import (
+    DOWNLOAD_TIMEOUT_S,
+    ProcessOutcome,
+    Runner,
+    YtDlpAdapter,
+    cookies_session_copy,
+)
+from vibarr.config import Settings
+from vibarr.log import current_job_id, job_context
+from vibarr.models import ContentType
+
+logger = logging.getLogger("vibarr.download")
+
+
+class DirectorSource(Protocol):
+    """The one IMVDb capability the download path needs (injected in tests)."""
+
+    def artist_videos(self, entity_id: int) -> Sequence[ImvdbVideo]:
+        """The entity's videos, each carrying its primary YouTube id and director."""
+        ...
+
+
+FailureClass = Literal[
+    "geo_blocked", "members_only", "removed", "age_gated", "bot_check", "no_stream"
+]
+
+FAILURE_CLASSES: Final[tuple[str, ...]] = (
+    "geo_blocked",
+    "members_only",
+    "removed",
+    "age_gated",
+    "bot_check",
+    "no_stream",
+)
+
+#: The brief's format ladder: AVC video + AAC audio, ≤ 1080p, progressive mp4 fallback.
+FORMAT_SELECTOR: Final[str] = "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[ext=mp4]"
+
+#: Merge container and the documented MP4 mux position for the faststart flag (findings §1).
+MERGE_OUTPUT_FORMAT: Final[str] = "mp4"
+POSTPROCESSOR_ARGS: Final[str] = "Merger+ffmpeg_o:-movflags +faststart"
+
+#: Failure classification patterns, matched against the tail of a failed run (plan §M3.3).
+FAILURE_PATTERNS: Final[tuple[tuple[FailureClass, re.Pattern[str]], ...]] = (
+    (
+        "bot_check",
+        re.compile(
+            r"confirm you(?:'|’)?re not a bot|sign in to confirm you(?:'|’)?re not a bot|"
+            r"your browser(?:'|’)?s? (?:is )?not supported|"
+            r"please sign in|cookies are no longer valid",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "age_gated",
+        re.compile(
+            r"confirm your age|age[- ]restricted|inappropriate for some users|"
+            r"sign in to confirm your age",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "members_only",
+        re.compile(
+            r"join this channel|members[- ]only|available to this channel(?:'|’)?s members",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "geo_blocked",
+        re.compile(
+            r"not available in your country|not available in your location|"
+            r"blocked it in your country|geo[- ]?restricted|"
+            r"uploader has not made this video available",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "removed",
+        re.compile(
+            r"video unavailable|has been removed|no longer available|"
+            r"account associated with this video has been terminated|"
+            r"this video is private|this video has been deleted",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "no_stream",
+        re.compile(
+            r"requested format is not available|no video formats found|"
+            r"unable to extract|no suitable format|unable to download webpage",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+#: Presented to the operator when yt-dlp answers with a bot check.  Never names a path.
+BOT_CHECK_HELP: Final[str] = (
+    "YouTube answered with a bot check: mount a valid cookies.txt (read-only) and set "
+    "VIBARR_COOKIES_FILE, then retry the job"
+)
+
+ARCHIVE_SKIP_MARKER: Final[str] = "has already been recorded in the archive"
+_ERROR_EXCERPT_CHARS: Final[int] = 500
+
+
+class DownloadError(RuntimeError):
+    """A download failed; ``error_class`` is one of :data:`FAILURE_CLASSES` or ``None``."""
+
+    def __init__(self, error_class: FailureClass | None, message: str) -> None:
+        super().__init__(message)
+        self.error_class = error_class
+
+    @property
+    def retryable(self) -> bool:
+        """``bot_check`` surfaces immediately; every other class may use the job retries."""
+        return self.error_class != "bot_check"
+
+
+@dataclass(frozen=True, slots=True)
+class VideoRecord:
+    """One ``video`` row joined with its artist and linked track."""
+
+    video_id: str
+    artist_id: int
+    artist_name: str
+    artist_mbid: str | None
+    title: str
+    song_title: str | None
+    album: str | None
+    year: int | None
+    content_type: ContentType
+    duration_s: int | None
+    channel_id: str | None
+    uploader: str | None
+    description: str | None
+    status: str
+    path: str | None
+    track_ref_id: int | None
+    track_title: str | None
+    track_filename: str | None
+    track_path: str | None
+    track_album: str | None
+    track_year: int | None
+    track_number: int | None
+
+    @property
+    def song(self) -> str:
+        """The song title written into filenames and tags (never the raw upload title)."""
+        return self.song_title or self.track_title or self.title
+
+
+@dataclass(frozen=True, slots=True)
+class DownloadOutcome:
+    """What one download job produced."""
+
+    video_id: str
+    outcome: Literal["new", "changed", "already", "archived", "failed"]
+    path: Path | None = None
+    error_class: FailureClass | None = None
+    size_bytes: int | None = None
+    quality: str | None = None
+    yt_dlp_version: str | None = None
+    message: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SweepReport:
+    """Counts for one sweep run; ``line()`` is the acceptance-criteria report line."""
+
+    new: int = 0
+    changed: int = 0
+    already: int = 0
+    archived: int = 0
+    failed: Counter[str] = field(default_factory=Counter)
+    paused: bool = False
+    quiet_hours: bool = False
+    rate_limited: bool = False
+    queued: int = 0
+
+    def line(self) -> str:
+        """``"0 new, 0 changed"`` — the second-run proof."""
+        return f"{self.new} new, {self.changed} changed"
+
+    def as_dict(self) -> dict[str, object]:
+        """JSON-ready summary for the CLI and the job log."""
+        return {
+            "new": self.new,
+            "changed": self.changed,
+            "already": self.already,
+            "archived": self.archived,
+            "failed": dict(self.failed),
+            "paused": self.paused,
+            "quiet_hours": self.quiet_hours,
+            "rate_limited": self.rate_limited,
+            "queued": self.queued,
+        }
+
+
+def _job_id() -> int | None:
+    """The numeric ``job_id`` bound to this context, or ``None`` outside a job."""
+    raw = current_job_id()
+    return int(raw) if raw.isdigit() else None
+
+
+def _now(clock: Callable[[], datetime] | None = None) -> datetime:
+    return datetime.now(UTC) if clock is None else clock()
+
+
+def now_iso(clock: Callable[[], datetime] | None = None) -> str:
+    """Current UTC time in the schema's ISO-8601 form."""
+    return _now(clock).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _content_type(raw: object) -> ContentType:
+    value = str(raw or "music_video")
+    return cast(ContentType, value) if value in naming.content_types() else "music_video"
+
+
+def _excerpt(text: str) -> str:
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    return " | ".join(lines[-3:])[:_ERROR_EXCERPT_CHARS]
+
+
+def classify_failure(text: str) -> FailureClass | None:
+    """Map a failed run's output tail onto one of the six failure classes."""
+    for error_class, pattern in FAILURE_PATTERNS:
+        if pattern.search(text):
+            return error_class
+    return None
+
+
+def archive_contains(archive_path: Path, video_id: str) -> bool:
+    """True when yt-dlp's download archive already lists ``video_id``."""
+    try:
+        with archive_path.open(encoding="utf-8", errors="replace") as handle:
+            return any(line.strip().endswith(video_id) for line in handle)
+    except OSError:
+        return False
+
+
+def build_download_argv(
+    settings: Settings,
+    video_id: str,
+    *,
+    cookies: Path | None = None,
+) -> tuple[str, ...]:
+    """The exact yt-dlp argv for one download (asserted in ``test_download.py``)."""
+    binary = settings.ytdlp_resolved or Path(settings.ytdlp_bin)
+    staging = settings.staging_dir / video_id
+    argv = [
+        str(binary),
+        "--format",
+        FORMAT_SELECTOR,
+        "--merge-output-format",
+        MERGE_OUTPUT_FORMAT,
+        "--postprocessor-args",
+        POSTPROCESSOR_ARGS,
+        "--write-info-json",
+        "--write-description",
+        "--write-thumbnail",
+        "--convert-thumbnails",
+        "jpg",
+        "--embed-thumbnail",
+        "--no-playlist",
+        "--no-progress",
+        "--newline",
+        "--download-archive",
+        str(settings.archive_path),
+        "--output",
+        str(staging / f"{video_id}.%(ext)s"),
+    ]
+    if cookies is not None:
+        argv.extend(["--cookies", str(cookies)])
+    argv.append(f"https://www.youtube.com/watch?v={video_id}")
+    return tuple(argv)
+
+
+def load_video(conn: sqlite3.Connection, video_id: str) -> VideoRecord:
+    """Load one video with its artist and track, or raise :class:`LookupError`."""
+    row = conn.execute(
+        "SELECT v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
+        "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
+        "v.path, v.track_ref_id, a.name AS artist_name, a.mbid AS artist_mbid, "
+        "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
+        "t.album_title AS track_album, t.album_year AS track_year, "
+        "t.absolute_track_number AS track_number "
+        "FROM video v JOIN artist a ON a.id = v.artist_id "
+        "LEFT JOIN track_ref t ON t.id = v.track_ref_id WHERE v.video_id = ?",
+        (video_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"video {video_id} not found")
+    return _video_record(row)
+
+
+def _video_record(row: sqlite3.Row) -> VideoRecord:
+    return VideoRecord(
+        video_id=str(row["video_id"]),
+        artist_id=int(row["artist_id"]),
+        artist_name=str(row["artist_name"]),
+        artist_mbid=str(row["artist_mbid"]) if row["artist_mbid"] is not None else None,
+        title=str(row["title"]),
+        song_title=str(row["song_title"]) if row["song_title"] is not None else None,
+        album=str(row["album"]) if row["album"] is not None else None,
+        year=int(row["year"]) if row["year"] is not None else None,
+        content_type=_content_type(row["content_type"]),
+        duration_s=int(row["duration_s"]) if row["duration_s"] is not None else None,
+        channel_id=str(row["channel_id"]) if row["channel_id"] is not None else None,
+        uploader=str(row["uploader"]) if row["uploader"] is not None else None,
+        description=str(row["description"]) if row["description"] is not None else None,
+        status=str(row["status"]),
+        path=str(row["path"]) if row["path"] is not None else None,
+        track_ref_id=int(row["track_ref_id"]) if row["track_ref_id"] is not None else None,
+        track_title=str(row["track_title"]) if row["track_title"] is not None else None,
+        track_filename=(str(row["track_filename"]) if row["track_filename"] is not None else None),
+        track_path=str(row["track_path"]) if row["track_path"] is not None else None,
+        track_album=str(row["track_album"]) if row["track_album"] is not None else None,
+        track_year=int(row["track_year"]) if row["track_year"] is not None else None,
+        track_number=(int(row["track_number"]) if row["track_number"] is not None else None),
+    )
+
+
+def downloadable_videos(
+    conn: sqlite3.Connection,
+    *,
+    artist_ids: Sequence[int] | None = None,
+    limit: int | None = None,
+) -> tuple[VideoRecord, ...]:
+    """Videos approved for download, respecting the per-artist content-type switches."""
+    clauses = [
+        "a.enabled = 1",
+        "v.status IN ('discovered', 'failed', 'queued')",
+        "v.decision IN ('auto', 'approved')",
+        "(a.only_matched_track = 0 OR v.track_ref_id IS NOT NULL)",
+        "(a.max_videos IS NULL OR (SELECT COUNT(*) FROM video v2 "
+        "WHERE v2.artist_id = a.id AND v2.status IN ('downloaded', 'unlinked')) < a.max_videos)",
+    ]
+    parameters: list[object] = []
+    if artist_ids:
+        placeholders = ", ".join("?" for _ in artist_ids)
+        clauses.append(f"v.artist_id IN ({placeholders})")
+        parameters.extend(int(artist_id) for artist_id in artist_ids)
+    sql = (
+        "SELECT v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
+        "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
+        "v.path, v.track_ref_id, a.name AS artist_name, a.mbid AS artist_mbid, "
+        "a.content_types AS artist_content_types, "
+        "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
+        "t.album_title AS track_album, t.album_year AS track_year, "
+        "t.absolute_track_number AS track_number "
+        "FROM video v JOIN artist a ON a.id = v.artist_id "
+        "LEFT JOIN track_ref t ON t.id = v.track_ref_id "
+        f"WHERE {' AND '.join(clauses)} ORDER BY v.artist_id, v.score DESC, v.video_id"
+    )
+    rows = conn.execute(sql, tuple(parameters)).fetchall()
+    records: list[VideoRecord] = []
+    for row in rows:
+        record = _video_record(row)
+        if not _content_type_enabled(row["artist_content_types"], record.content_type):
+            continue
+        records.append(record)
+        if limit is not None and len(records) >= limit:
+            break
+    return tuple(records)
+
+
+def _content_type_enabled(raw: object, content_type: ContentType) -> bool:
+    if not isinstance(raw, str):
+        return True
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return True
+    if not isinstance(decoded, dict):
+        return True
+    value = cast("dict[str, object]", decoded).get(content_type)
+    return bool(value) if isinstance(value, bool) else True
+
+
+# --------------------------------------------------------------------------- pacing
+
+
+def paused(conn: sqlite3.Connection) -> bool:
+    """True when the global pause flag is set (``setting`` key ``paused``)."""
+    row = conn.execute("SELECT value_json FROM setting WHERE key = 'paused'").fetchone()
+    if row is None:
+        return False
+    try:
+        return bool(json.loads(str(row["value_json"])))
+    except ValueError:
+        return False
+
+
+def set_paused(conn: sqlite3.Connection, value: bool) -> None:
+    """Set or clear the global pause flag."""
+    conn.execute(
+        "INSERT INTO setting (key, value_json, updated_at) VALUES ('paused', ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, "
+        "updated_at = excluded.updated_at",
+        ("true" if value else "false", now_iso()),
+    )
+
+
+def within_quiet_hours(settings: Settings, moment: datetime | None = None) -> bool:
+    """True when ``moment`` (default: now) falls inside ``VIBARR_QUIET_HOURS``."""
+    raw = settings.quiet_hours.strip()
+    if not raw:
+        return False
+    try:
+        start_raw, end_raw = raw.split("-", 1)
+        start_h, start_m = (int(part) for part in start_raw.split(":"))
+        end_h, end_m = (int(part) for part in end_raw.split(":"))
+    except ValueError:
+        return False
+    moment = moment or datetime.now(ZoneInfo(settings.timezone))
+    local = moment.astimezone(ZoneInfo(settings.timezone))
+    start = local.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
+    end = local.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
+    if start <= end:
+        return start <= local < end
+    return local >= start or local < end
+
+
+def downloads_in_last_hour(conn: sqlite3.Connection, moment: datetime | None = None) -> int:
+    """Rolling count of videos downloaded in the last hour (``video.downloaded_at``)."""
+    cutoff = (moment or datetime.now(UTC)) - timedelta(hours=1)
+    row = conn.execute(
+        "SELECT COUNT(*) FROM video WHERE downloaded_at IS NOT NULL AND downloaded_at >= ?",
+        (cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),),
+    ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def rate_limit_reached(
+    settings: Settings, conn: sqlite3.Connection, moment: datetime | None = None
+) -> bool:
+    """True when the rolling hourly download budget is spent."""
+    return downloads_in_last_hour(conn, moment) >= settings.max_downloads_per_hour
+
+
+# --------------------------------------------------------------------------- placement
+
+
+@dataclass(frozen=True, slots=True)
+class TargetPlan:
+    """Where a video goes and why (``fallback_reason`` is ``None`` for the requested mode)."""
+
+    mode: str
+    directory: Path
+    filename: str
+    link_path: Path | None = None
+    fallback_reason: str | None = None
+    unlinked: bool = False
+
+
+def resolve_target(settings: Settings, video: VideoRecord) -> TargetPlan:
+    """Decide the target directory + filename for ``video`` under the configured mode."""
+    mode = str(settings.output_mode)
+    track_dir, track_reason = _track_directory(settings, video)
+    artist_dir = settings.musicvideos_dir / (naming.sanitise(video.artist_name) or "Unknown")
+    global_name = naming.global_filename(video.artist_name, video.song, video.content_type)
+
+    if mode == "inline":
+        if track_dir is None or track_reason is not None:
+            return TargetPlan(
+                mode="global",
+                directory=artist_dir,
+                filename=global_name,
+                fallback_reason=track_reason or "no_track",
+                unlinked=True,
+            )
+        return TargetPlan(
+            mode="inline",
+            directory=track_dir,
+            filename=naming.build_filename(
+                "inline", video.track_filename, video.artist_name, video.song, video.content_type
+            ),
+        )
+
+    if mode == "symlink":
+        if track_dir is None or track_reason is not None:
+            return TargetPlan(
+                mode="global",
+                directory=artist_dir,
+                filename=global_name,
+                fallback_reason=track_reason or "no_track",
+                unlinked=True,
+            )
+        return TargetPlan(
+            mode="symlink",
+            directory=artist_dir,
+            filename=global_name,
+            link_path=track_dir
+            / naming.build_filename(
+                "symlink", video.track_filename, video.artist_name, video.song, video.content_type
+            ),
+        )
+
+    return TargetPlan(mode="global", directory=artist_dir, filename=global_name)
+
+
+def _track_directory(settings: Settings, video: VideoRecord) -> tuple[Path | None, str | None]:
+    """``(album directory, None)`` when inline placement is safe, else ``(None, reason)``."""
+    if video.track_ref_id is None or not video.track_filename or not video.track_path:
+        return None, "no_track"
+    track_path = Path(video.track_path)
+    if not storage.is_within(settings.music_dir, track_path):
+        return None, "path_parity"
+    if not track_path.is_file():
+        return None, "track_file_missing"
+    directory = track_path.parent
+    if not os.access(directory, os.W_OK):
+        return None, "album_dir_not_writable"
+    return directory, None
+
+
+# --------------------------------------------------------------------------- engine
+
+
+def _staged_media(staging: Path, video_id: str) -> Path | None:
+    """A complete staged mp4 (no ``.part`` in flight), else ``None``.
+
+    yt-dlp writes per-format part files (``<id>.f137.mp4.part``) when the ladder picks a
+    separate video+audio pair, so *any* leftover ``.part`` for this id means "not complete".
+    """
+    candidate = staging / f"{video_id}.mp4"
+    if candidate.is_file() and not _staging_has_part(staging, video_id):
+        return candidate
+    return None
+
+
+def _staging_has_part(staging: Path, video_id: str) -> bool:
+    """True when a partial download for ``video_id`` is present in staging."""
+    return any(path.name.endswith(".part") for path in staging.glob(f"{video_id}*"))
+
+
+def _info_json(staging: Path, video_id: str) -> dict[str, object]:
+    path = staging / f"{video_id}.info.json"
+    try:
+        decoded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cast("dict[str, object]", decoded) if isinstance(decoded, dict) else {}
+
+
+def _quality_from_info(info: Mapping[str, object]) -> str | None:
+    height = info.get("height")
+    if isinstance(height, int) and height > 0:
+        return f"{height}p"
+    return None
+
+
+def _release_date(info: Mapping[str, object]) -> str | None:
+    raw = info.get("upload_date")
+    if isinstance(raw, str) and len(raw) == 8 and raw.isdigit():
+        return f"{raw[0:4]}-{raw[4:6]}-{raw[6:8]}"
+    return None
+
+
+def _remux_faststart(
+    path: Path,
+    *,
+    runner: Runner | None = None,
+) -> Path:
+    """Lossless ``-c copy -movflags +faststart`` remux; replaces ``path`` in place."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise DownloadError(None, "ffmpeg is unavailable: cannot guarantee faststart")
+    fixed = path.with_name(path.stem + ".faststart.mp4")
+    argv = (
+        ffmpeg,
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(fixed),
+    )
+    if runner is None:
+        completed = subprocess.run(  # noqa: S603 - argv built locally
+            list(argv), capture_output=True, text=True, timeout=600, check=False
+        )
+        outcome = ProcessOutcome(completed.returncode, completed.stdout, completed.stderr or "")
+    else:
+        outcome = runner(argv, 600.0)
+    if outcome.returncode != 0 or not fixed.is_file():
+        fixed.unlink(missing_ok=True)
+        raise DownloadError(None, f"faststart remux failed: {_excerpt(outcome.tail)}")
+    os.replace(fixed, path)
+    return path
+
+
+def _ensure_faststart(
+    path: Path,
+    *,
+    runner: Runner | None = None,
+) -> None:
+    """Verify ``moov`` precedes ``mdat``, remuxing when it does not."""
+    try:
+        faststart_ok, order = faststart.check(path)
+    except ValueError as exc:
+        raise DownloadError(None, f"unreadable mp4: {exc}") from exc
+    if faststart_ok:
+        return
+    logger.info(
+        "remuxing for faststart",
+        extra={"event": "faststart_remux", "boxes": list(order)},
+    )
+    _remux_faststart(path, runner=runner)
+
+
+def _run_download(
+    settings: Settings,
+    video: VideoRecord,
+    *,
+    adapter: YtDlpAdapter,
+    ffmpeg_runner: Runner | None,
+) -> Path:
+    """Ensure a staged mp4 exists for ``video`` and return it."""
+    staging = settings.staging_dir / video.video_id
+    staged = _staged_media(staging, video.video_id)
+    if staged is not None:
+        logger.info(
+            "resuming from a staged file",
+            extra={"event": "download_resume_staged", "video_id": video.video_id},
+        )
+        _ensure_faststart(staged, runner=ffmpeg_runner)
+        return staged
+
+    staging.mkdir(parents=True, exist_ok=True)
+    cookies = cookies_session_copy(settings)
+    argv = build_download_argv(settings, video.video_id, cookies=cookies)
+    outcome = adapter.run(argv, timeout_s=DOWNLOAD_TIMEOUT_S)
+    if outcome.returncode != 0:
+        text = outcome.tail
+        error_class = classify_failure(text)
+        if error_class == "bot_check":
+            raise DownloadError("bot_check", BOT_CHECK_HELP)
+        if ARCHIVE_SKIP_MARKER in text:
+            raise DownloadError(
+                None,
+                "yt-dlp recorded this video in the archive but staging holds no file; "
+                "clear its line in the archive to re-fetch",
+            )
+        message = _excerpt(text) or f"yt-dlp exited {outcome.returncode}"
+        raise DownloadError(error_class, message)
+    staged = _staged_media(staging, video.video_id)
+    if staged is None:
+        raise DownloadError("no_stream", "yt-dlp exited 0 but produced no mp4 in staging")
+    logger.debug(
+        "yt-dlp output",
+        extra={"event": "ytdlp_output", "video_id": video.video_id, "tail": outcome.tail},
+    )
+    _ensure_faststart(staged, runner=ffmpeg_runner)
+    return staged
+
+
+def _sidecars(staging: Path, video_id: str, target: Path) -> tuple[Path, ...]:
+    """Copy ``.info.json`` and ``.description`` beside the placed video."""
+    stem = target.with_name(target.stem)
+    written: list[Path] = []
+    for suffix, destination in (
+        (".info.json", stem.with_name(stem.name + ".info.json")),
+        (".description", stem.with_name(stem.name + ".description")),
+    ):
+        source = staging / f"{video_id}{suffix}"
+        if not source.is_file():
+            continue
+        storage.atomic_copy(source, destination)
+        written.append(destination)
+    return tuple(written)
+
+
+def _imvdb_director(
+    settings: Settings,
+    video: VideoRecord,
+    *,
+    adapter: DirectorSource | None = None,
+) -> str | None:
+    """Look up the director through IMVDb when the source is enabled; best effort."""
+    if not settings.imvdb_enabled or not video.artist_mbid or settings.imvdb_entity_csv is None:
+        return None
+    try:
+        entities = entity_id_map(settings.imvdb_entity_csv)
+        entity_id = entities.get(video.artist_mbid)
+        if entity_id is None:
+            return None
+        source: DirectorSource = adapter or ImvdbAdapter(
+            HttpJsonTransport(timeout_s=30.0), settings.imvdb_key
+        )
+        if not settings.imvdb_key and adapter is None:
+            return None
+        for entry in source.artist_videos(entity_id):
+            if entry.youtube_id == video.video_id:
+                return entry.director
+    except Exception as exc:  # noqa: BLE001 - a metadata lookup never fails a download
+        logger.warning(
+            "imvdb director lookup failed",
+            extra={"event": "imvdb_lookup_failed", "error_type": type(exc).__name__},
+        )
+    return None
+
+
+def _metadata(
+    settings: Settings,
+    video: VideoRecord,
+    target: Path,
+    info: Mapping[str, object],
+    *,
+    downloaded_at: str,
+    quality: str | None,
+    imvdb_adapter: DirectorSource | None,
+) -> nfo.Metadata:
+    return nfo.Metadata(
+        video_id=video.video_id,
+        title=video.title,
+        artist=video.artist_name,
+        song_title=video.song,
+        content_type=video.content_type,
+        album=video.album or video.track_album,
+        album_artist=video.artist_name,
+        year=video.year or video.track_year,
+        track_number=video.track_number,
+        director=_imvdb_director(settings, video, adapter=imvdb_adapter),
+        release_date=_release_date(info),
+        summary=nfo.clean_summary(video.description),
+        source_url=f"https://www.youtube.com/watch?v={video.video_id}",
+        channel=video.uploader or video.channel_id,
+        downloaded_at=downloaded_at,
+        quality=quality,
+    )
+
+
+def record_placement(
+    conn: sqlite3.Connection,
+    video: VideoRecord,
+    plan: TargetPlan,
+    target: Path,
+    *,
+    created: bool,
+) -> None:
+    storage.record_event(
+        conn,
+        kind="file_placed",
+        artist_id=video.artist_id,
+        video_id=video.video_id,
+        payload={
+            "mode": plan.mode,
+            "video_id": video.video_id,
+            "track_ref_id": video.track_ref_id,
+            "track_prefix": naming.track_prefix(video.track_filename)
+            if video.track_filename
+            else None,
+            "song_title": video.song,
+            "content_type": video.content_type,
+            "token": naming.token_for(video.content_type),
+            "final_path": str(target),
+            "link_path": str(plan.link_path) if plan.link_path else None,
+            "fallback_reason": plan.fallback_reason,
+            "job_id": _job_id(),
+            "replaced_existing": created,
+        },
+    )
+
+
+def _record_fallback(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    video: VideoRecord,
+    plan: TargetPlan,
+) -> None:
+    if plan.fallback_reason is None:
+        return
+    storage.record_event(
+        conn,
+        kind="placement_fallback",
+        artist_id=video.artist_id,
+        video_id=video.video_id,
+        payload={
+            "reason": plan.fallback_reason,
+            "requested_mode": str(settings.output_mode),
+            "placed_mode": plan.mode,
+            "track_ref_id": video.track_ref_id,
+            "track_path": video.track_path,
+            "final_path": str(plan.directory / plan.filename),
+            "job_id": _job_id(),
+        },
+    )
+    logger.warning(
+        "inline placement refused; falling back to the global layout",
+        extra={
+            "event": "placement_fallback",
+            "video_id": video.video_id,
+            "reason": plan.fallback_reason,
+        },
+    )
+
+
+def download_video(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    video_id: str,
+    *,
+    adapter: YtDlpAdapter | None = None,
+    ffmpeg_runner: Runner | None = None,
+    imvdb_adapter: DirectorSource | None = None,
+) -> DownloadOutcome:
+    """Download, verify and place one video; returns the outcome without touching the job."""
+    video = load_video(conn, video_id)
+    adapter = adapter or YtDlpAdapter(settings)
+
+    # 1. Idempotency on the recorded path: a file we already placed is never re-fetched.
+    if video.path and Path(video.path).is_file():
+        conn.execute(
+            "UPDATE video SET status = ?, updated_at = ? WHERE video_id = ?",
+            (
+                "downloaded" if video.track_ref_id else "unlinked",
+                now_iso(),
+                video.video_id,
+            ),
+        )
+        storage.record_event(
+            conn,
+            kind="idempotent_skip",
+            artist_id=video.artist_id,
+            video_id=video.video_id,
+            payload={"path": video.path, "previous_status": video.status},
+        )
+        conn.commit()
+        return DownloadOutcome(
+            video_id=video.video_id,
+            outcome="already",
+            path=Path(video.path),
+            yt_dlp_version=adapter.version(),
+        )
+
+    # 2. Idempotency on yt-dlp's archive when nothing was staged (a crash before placement
+    #    cannot recover from the archive alone — it is reported, never silently ignored).
+    staging = settings.staging_dir / video.video_id
+    if (
+        archive_contains(settings.archive_path, video.video_id)
+        and _staged_media(staging, video.video_id) is None
+        and not _staging_has_part(staging, video.video_id)
+    ):
+        storage.record_event(
+            conn,
+            kind="archive_skip",
+            artist_id=video.artist_id,
+            video_id=video.video_id,
+            payload={"archive": str(settings.archive_path)},
+        )
+        logger.warning(
+            "video listed in the download archive but not staged; not re-fetching",
+            extra={"event": "archive_skip", "video_id": video.video_id},
+        )
+        conn.commit()
+        return DownloadOutcome(video_id=video.video_id, outcome="archived")
+
+    version = adapter.version()
+    staged = _run_download(settings, video, adapter=adapter, ffmpeg_runner=ffmpeg_runner)
+
+    plan = resolve_target(settings, video)
+    _record_fallback(conn, settings, video, plan)
+    target = plan.directory / plan.filename
+    existed = storage.place_file(staged, target)
+    record_placement(conn, video, plan, target, created=existed)
+
+    if plan.link_path is not None and plan.link_path != target:
+        _place_symlink(conn, video, target, plan.link_path)
+
+    info = _info_json(staging, video.video_id)
+    quality = _quality_from_info(info)
+    downloaded_at = now_iso()
+    metadata = _metadata(
+        settings,
+        video,
+        target,
+        info,
+        downloaded_at=downloaded_at,
+        quality=quality,
+        imvdb_adapter=imvdb_adapter,
+    )
+    if settings.write_nfo:
+        nfo.write_nfo(target, metadata)
+        thumbnail = _first_existing(staging, video.video_id, (".jpg", ".webp", ".png"))
+        nfo.write_artwork(
+            target,
+            thumbnail,
+            folder_art=storage.is_within(settings.musicvideos_dir, target),
+        )
+        nfo.embed_metadata(target, metadata)
+
+    _sidecars(staging, video.video_id, target)
+    _clear_staging(staging)
+
+    size = target.stat().st_size
+    status = "unlinked" if plan.unlinked or video.track_ref_id is None else "downloaded"
+    conn.execute(
+        "UPDATE video SET status = ?, path = ?, size_bytes = ?, quality = ?, "
+        "yt_dlp_version = ?, downloaded_at = ?, error_class = NULL, updated_at = ? "
+        "WHERE video_id = ?",
+        (status, str(target), size, quality, version, downloaded_at, downloaded_at, video.video_id),
+    )
+    storage.record_event(
+        conn,
+        kind="download_finished",
+        artist_id=video.artist_id,
+        video_id=video.video_id,
+        payload={
+            "outcome": "changed" if existed else "new",
+            "path": str(target),
+            "size_bytes": size,
+            "quality": quality,
+            "mode": plan.mode,
+            "yt_dlp_version": version,
+        },
+    )
+    conn.commit()
+    logger.info(
+        "download finished",
+        extra={
+            "event": "download_finished",
+            "video_id": video.video_id,
+            "mode": plan.mode,
+            "path": str(target),
+            "size_bytes": size,
+            "quality": quality,
+            "yt_dlp_version": version,
+            "replaced_existing": existed,
+        },
+    )
+    return DownloadOutcome(
+        video_id=video.video_id,
+        outcome="changed" if existed else "new",
+        path=target,
+        size_bytes=size,
+        quality=quality,
+        yt_dlp_version=version,
+    )
+
+
+def _first_existing(staging: Path, video_id: str, suffixes: Iterable[str]) -> Path | None:
+    for suffix in suffixes:
+        candidate = staging / f"{video_id}{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _place_symlink(
+    conn: sqlite3.Connection, video: VideoRecord, target: Path, link_path: Path
+) -> None:
+    """Drop the inline-named symlink into the album directory (symlink mode)."""
+    try:
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        if link_path.is_symlink() or link_path.exists():
+            link_path.unlink()
+        link_path.symlink_to(target)
+    except OSError:
+        logger.warning(
+            "could not create the inline symlink",
+            extra={"event": "symlink_failed", "video_id": video.video_id, "path": str(link_path)},
+        )
+        storage.record_event(
+            conn,
+            kind="symlink_failed",
+            artist_id=video.artist_id,
+            video_id=video.video_id,
+            payload={"link_path": str(link_path), "target": str(target)},
+        )
+        return
+    storage.record_event(
+        conn,
+        kind="symlink_created",
+        artist_id=video.artist_id,
+        video_id=video.video_id,
+        payload={"link_path": str(link_path), "target": str(target)},
+    )
+
+
+def _clear_staging(staging: Path) -> None:
+    """Remove a staging directory after a successful placement (ours by construction)."""
+    try:
+        shutil.rmtree(staging, ignore_errors=True)
+    except OSError:  # pragma: no cover - ignore_errors already swallows this
+        logger.warning("could not clear staging", extra={"event": "staging_clear_failed"})
+
+
+def relink_move(settings: Settings, conn: sqlite3.Connection, video_id: str) -> Path | None:
+    """Move an already-placed video to its new (inline) target after a relink (plan §M3.2).
+
+    The move runs under the same atomic rule as placement: copy to the new ``.part``, replace,
+    then remove the old file — which is a file Vibarr placed, so removing it is allowed even
+    inside an album directory — and both sides are logged with the naming inputs.
+    """
+    video = load_video(conn, video_id)
+    if not video.path:
+        return None
+    current = Path(video.path)
+    if not current.is_file():
+        return None
+    plan = resolve_target(settings, video)
+    target = plan.directory / plan.filename
+    if target == current:
+        return None
+    _record_fallback(conn, settings, video, plan)
+    storage.move_placed_file(
+        settings,
+        conn,
+        current,
+        target,
+        artist_id=video.artist_id,
+        video_id=video_id,
+        reason="relink",
+    )
+    for suffix in (".nfo", "-thumb.jpg", ".info.json", ".description"):
+        old_sidecar = current.with_name(current.stem + suffix)
+        if not old_sidecar.is_file():
+            continue
+        try:
+            os.replace(old_sidecar, target.with_name(target.stem + suffix))
+        except OSError:
+            logger.warning(
+                "could not move sidecar after relink",
+                extra={"event": "sidecar_move_failed", "video_id": video_id},
+            )
+    record_placement(conn, video, plan, target, created=False)
+    conn.execute(
+        "UPDATE video SET path = ?, status = ?, updated_at = ? WHERE video_id = ?",
+        (
+            str(target),
+            "downloaded" if video.track_ref_id is not None else "unlinked",
+            now_iso(),
+            video_id,
+        ),
+    )
+    conn.commit()
+    logger.info(
+        "relink moved the file",
+        extra={
+            "event": "relink_move",
+            "video_id": video_id,
+            "from": str(current),
+            "to": str(target),
+        },
+    )
+    return target
+
+
+def record_failure(
+    conn: sqlite3.Connection, video_id: str, error_class: FailureClass | None, message: str
+) -> None:
+    """Mark the video failed with its class so the UI can explain the retry."""
+    conn.execute(
+        "UPDATE video SET status = 'failed', error_class = ?, updated_at = ? WHERE video_id = ?",
+        (error_class, now_iso(), video_id),
+    )
+    row = conn.execute("SELECT artist_id FROM video WHERE video_id = ?", (video_id,)).fetchone()
+    storage.record_event(
+        conn,
+        kind="download_failed",
+        artist_id=int(row["artist_id"]) if row is not None else None,
+        video_id=video_id,
+        payload={"error_class": error_class, "message": message[:500]},
+    )
+    conn.commit()
+
+
+# --------------------------------------------------------------------------- queue
+
+
+def enqueue_download_jobs(
+    conn: sqlite3.Connection, videos: Sequence[VideoRecord], *, priority: int = 0
+) -> list[int]:
+    """Enqueue one ``download`` job per video, skipping ids already queued or running."""
+    enqueued: list[int] = []
+    for video in videos:
+        pending = conn.execute(
+            "SELECT id FROM job WHERE type = 'download' AND state IN ('queued', 'running') "
+            "AND payload_json LIKE ? LIMIT 1",
+            (f'%"video_id": "{video.video_id}"%',),
+        ).fetchone()
+        if pending is not None:
+            continue
+        job_id = worker.enqueue(conn, "download", {"video_id": video.video_id}, priority=priority)
+        conn.execute(
+            "UPDATE video SET status = 'queued', updated_at = ? WHERE video_id = ?",
+            (now_iso(), video.video_id),
+        )
+        enqueued.append(job_id)
+    conn.commit()
+    return enqueued
+
+
+def _claimed_download_jobs(conn: sqlite3.Connection, limit: int) -> list[tuple[int, str]]:
+    """Claim up to ``limit`` queued download jobs (atomic per row) and return their ids."""
+    claimed: list[tuple[int, str]] = []
+    while len(claimed) < limit:
+        due = now_iso()
+        row = conn.execute(
+            "UPDATE job SET state = 'running', attempts = attempts + 1, updated_at = ? "
+            "WHERE id = (SELECT id FROM job WHERE type = 'download' AND (state = 'queued' "
+            "OR (state = 'failed' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?)) "
+            "AND attempts < max_attempts ORDER BY priority DESC, id ASC LIMIT 1) "
+            "RETURNING id, payload_json",
+            (due, due),
+        ).fetchone()
+        if row is None:
+            break
+        payload: Mapping[str, object] = {}
+        try:
+            decoded = json.loads(str(row["payload_json"]))
+            if isinstance(decoded, dict):
+                payload = cast("dict[str, object]", decoded)
+        except ValueError:
+            payload = {}
+        video_id = payload.get("video_id")
+        if not isinstance(video_id, str):
+            worker.fail_job(conn, int(row["id"]), "download job without a video_id")
+            continue
+        conn.commit()
+        claimed.append((int(row["id"]), video_id))
+    return claimed
+
+
+def _run_claimed_job(
+    settings: Settings,
+    job_id: int,
+    video_id: str,
+    *,
+    adapter: YtDlpAdapter | None,
+    ffmpeg_runner: Runner | None,
+    imvdb_adapter: DirectorSource | None,
+) -> DownloadOutcome:
+    """Execute one claimed download job on its own connection (called from a pool thread)."""
+    conn = db.connect(settings.db_path)
+    try:
+        with job_context(str(job_id)):
+            conn.execute(
+                "UPDATE video SET status = 'downloading', updated_at = ? WHERE video_id = ?",
+                (now_iso(), video_id),
+            )
+            conn.commit()
+            try:
+                outcome = download_video(
+                    settings,
+                    conn,
+                    video_id,
+                    adapter=adapter,
+                    ffmpeg_runner=ffmpeg_runner,
+                    imvdb_adapter=imvdb_adapter,
+                )
+            except DownloadError as exc:
+                record_failure(conn, video_id, exc.error_class, str(exc))
+                if exc.retryable:
+                    worker.fail_job(conn, job_id, f"{exc.error_class or 'error'}: {exc}")
+                else:
+                    worker.kill_job(conn, job_id, f"{exc.error_class or 'error'}: {exc}")
+                logger.error(
+                    "download failed",
+                    extra={
+                        "event": "download_failed",
+                        "video_id": video_id,
+                        "error_class": exc.error_class,
+                        "retryable": exc.retryable,
+                    },
+                )
+                return DownloadOutcome(
+                    video_id=video_id,
+                    outcome="failed",
+                    error_class=exc.error_class,
+                    message=str(exc),
+                )
+            except Exception as exc:  # noqa: BLE001 - record every failure on the job row
+                record_failure(conn, video_id, None, f"{type(exc).__name__}: {exc}")
+                worker.fail_job(conn, job_id, f"{type(exc).__name__}: {exc}")
+                logger.exception(
+                    "download crashed",
+                    extra={"event": "download_failed", "video_id": video_id},
+                )
+                return DownloadOutcome(
+                    video_id=video_id,
+                    outcome="failed",
+                    message=f"{type(exc).__name__}: {exc}",
+                )
+            worker.complete_job(conn, job_id)
+            conn.commit()
+            return outcome
+    finally:
+        conn.close()
+
+
+def sweep(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    artist_ids: Sequence[int] | None = None,
+    limit: int | None = None,
+    adapter: YtDlpAdapter | None = None,
+    ffmpeg_runner: Runner | None = None,
+    imvdb_adapter: DirectorSource | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> SweepReport:
+    """Run the download queue to exhaustion, honouring pause, quiet hours and the rate cap."""
+    storage.cleanup_partial_files(settings, conn)
+    reset_interrupted(conn)
+
+    candidates = downloadable_videos(conn, artist_ids=artist_ids, limit=limit)
+    already = 0 if limit is not None else placed_count(conn, artist_ids=artist_ids)
+    archived = 0
+    to_fetch: list[VideoRecord] = []
+    for video in candidates:
+        if video.path and Path(video.path).is_file():
+            already += 1
+            continue
+        if (
+            archive_contains(settings.archive_path, video.video_id)
+            and not (settings.staging_dir / video.video_id).exists()
+        ):
+            archived += 1
+            continue
+        to_fetch.append(video)
+
+    enqueue_download_jobs(conn, to_fetch)
+    adapter = adapter or YtDlpAdapter(settings)
+    queue: deque[str] = deque(video.video_id for video in to_fetch)
+    counts: Counter[str] = Counter()
+    failures: Counter[str] = Counter()
+    paused_flag = quiet = rate_limited = False
+
+    while queue:
+        if paused(conn):
+            paused_flag = True
+            break
+        if within_quiet_hours(settings, clock() if clock else None):
+            quiet = True
+            break
+        if rate_limit_reached(settings, conn, clock() if clock else None):
+            rate_limited = True
+            break
+        batch: list[tuple[int, str]] = _claimed_download_jobs(conn, settings.concurrency)
+        if not batch:
+            break
+        with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
+            futures = [
+                pool.submit(
+                    _run_claimed_job,
+                    settings,
+                    job_id,
+                    video_id,
+                    adapter=adapter,
+                    ffmpeg_runner=ffmpeg_runner,
+                    imvdb_adapter=imvdb_adapter,
+                )
+                for job_id, video_id in batch
+            ]
+            for future in futures:
+                outcome = future.result()
+                counts[outcome.outcome] += 1
+                if outcome.outcome == "failed":
+                    failures[outcome.error_class or "unknown"] += 1
+                if outcome.video_id in queue:
+                    queue.remove(outcome.video_id)
+
+    report = SweepReport(
+        new=counts["new"],
+        changed=counts["changed"],
+        already=already + counts["already"],
+        archived=archived + counts["archived"],
+        failed=failures,
+        paused=paused_flag,
+        quiet_hours=quiet,
+        rate_limited=rate_limited,
+        queued=len(queue),
+    )
+    logger.info("sweep finished", extra={"event": "sweep_finished", **report.as_dict()})
+    return report
+
+
+def placed_count(conn: sqlite3.Connection, *, artist_ids: Sequence[int] | None = None) -> int:
+    """Approved videos whose recorded path still exists on disk (the *already* count)."""
+    sql = (
+        "SELECT v.path FROM video v JOIN artist a ON a.id = v.artist_id "
+        "WHERE v.decision IN ('auto', 'approved') AND v.path IS NOT NULL"
+    )
+    parameters: list[object] = []
+    if artist_ids:
+        placeholders = ", ".join("?" for _ in artist_ids)
+        sql += f" AND v.artist_id IN ({placeholders})"
+        parameters.extend(int(artist_id) for artist_id in artist_ids)
+    rows = conn.execute(sql, tuple(parameters)).fetchall()
+    return sum(1 for row in rows if Path(str(row["path"])).is_file())
+
+
+def reset_interrupted(conn: sqlite3.Connection) -> int:
+    """Move videos left ``downloading`` by a dead process back to ``discovered``."""
+    cursor = conn.execute(
+        "UPDATE video SET status = 'discovered', updated_at = ? WHERE status = 'downloading'",
+        (now_iso(),),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
+# --------------------------------------------------------------------------- service pool
+
+
+class DownloadPool(threading.Thread):
+    """Background thread that claims ``download`` jobs and runs ``concurrency`` at a time.
+
+    Pacing (global pause, quiet hours, rolling hourly cap) is checked before every claim, so
+    the queue drains at the configured rate.  :meth:`stop` stops claiming immediately, waits
+    up to ``VIBARR_DRAIN_TIMEOUT_S`` for in-flight subprocesses and only then terminates them
+    — a terminated download leaves its ``.part`` in staging and resumes on the next run.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        poll_interval_s: float = worker.POLL_INTERVAL_S,
+        adapter: YtDlpAdapter | None = None,
+        ffmpeg_runner: Runner | None = None,
+    ) -> None:
+        super().__init__(name="vibarr-downloads", daemon=True)
+        self._settings = settings
+        self._poll_interval_s = poll_interval_s
+        self._adapter = adapter
+        self._ffmpeg_runner = ffmpeg_runner
+        self._stop = threading.Event()
+        self._executor = ThreadPoolExecutor(
+            max_workers=settings.concurrency, thread_name_prefix="vibarr-dl"
+        )
+        self._futures: set[Future[DownloadOutcome]] = set()
+        self._lock = threading.Lock()
+
+    def run(self) -> None:
+        """Claim and run download jobs until :meth:`stop` is called."""
+        adapter = self._adapter or YtDlpAdapter(self._settings)
+        conn = db.connect(self._settings.db_path)
+        try:
+            while not self._stop.is_set():
+                if (
+                    paused(conn)
+                    or within_quiet_hours(self._settings)
+                    or rate_limit_reached(self._settings, conn)
+                ):
+                    self._stop.wait(self._poll_interval_s)
+                    continue
+                try:
+                    batch = _claimed_download_jobs(conn, self._settings.concurrency)
+                except sqlite3.Error:
+                    logger.exception(
+                        "download pool could not claim jobs", extra={"event": "pool_error"}
+                    )
+                    self._stop.wait(self._poll_interval_s)
+                    continue
+                if not batch:
+                    self._stop.wait(self._poll_interval_s)
+                    continue
+                for job_id, video_id in batch:
+                    future = self._executor.submit(
+                        _run_claimed_job,
+                        self._settings,
+                        job_id,
+                        video_id,
+                        adapter=adapter,
+                        ffmpeg_runner=self._ffmpeg_runner,
+                        imvdb_adapter=None,
+                    )
+                    with self._lock:
+                        self._futures.add(future)
+                    future.add_done_callback(self._discard)
+        finally:
+            conn.close()
+
+    def _discard(self, future: Future[DownloadOutcome]) -> None:
+        with self._lock:
+            self._futures.discard(future)
+
+    def _pending(self) -> int:
+        with self._lock:
+            return sum(1 for future in self._futures if not future.done())
+
+    def stop(self) -> None:
+        """Stop claiming, drain in-flight downloads, then terminate what is left."""
+        from vibarr.adapters.ytdlp import terminate_all
+
+        self._stop.set()
+        deadline = time.monotonic() + self._settings.drain_timeout_s
+        while time.monotonic() < deadline and self._pending():
+            time.sleep(0.2)
+        if self._pending():
+            logger.warning(
+                "drain timeout reached; terminating in-flight downloads",
+                extra={"event": "download_drain_timeout", "pending": self._pending()},
+            )
+            terminate_all()
+        self._executor.shutdown(wait=True, cancel_futures=False)
+        if self.is_alive():
+            self.join(timeout=10)

@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Jobs — Vibarr{% endblock %}
+{% block content %}
+<h1>Download queue <span class="muted">({{ jobs|length }} jobs)</span></h1>
+
+<section class="pacing">
+  <p>
+    state:
+    {% if paused %}<span class="warn">paused</span>{% else %}<span class="ok">running</span>{% endif %}
+    · concurrency {{ concurrency }}
+    · downloads in the last hour {{ downloaded_last_hour }}/{{ max_per_hour }}
+    · nightly sweep <code>{{ sweep_cron }}</code>
+    {% if quiet_hours %}· quiet hours <code>{{ quiet_hours }}</code>{% endif %}
+  </p>
+  <form method="post" action="/ui/jobs/{% if paused %}resume{% else %}pause{% endif %}">
+    <button type="submit">{% if paused %}Resume{% else %}Pause{% endif %} queue</button>
+  </form>
+</section>
+
+<section class="check-now">
+  <h2>Check now</h2>
+  <form method="post" action="/ui/jobs/sweep">
+    <select name="artist_id">
+      <option value="">all artists</option>
+      {% for artist in artists %}
+      <option value="{{ artist.id }}">{{ artist.name }} ({{ artist.pending }} ready)</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Queue downloads</button>
+  </form>
+</section>
+
+{% if jobs %}
+<table class="jobs">
+  <thead>
+    <tr>
+      <th class="num">id</th>
+      <th>video</th>
+      <th>state</th>
+      <th class="num">attempts</th>
+      <th>next attempt</th>
+      <th>error</th>
+      <th>actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for job in jobs %}
+    <tr id="job-{{ job.id }}">
+      <td class="num">{{ job.id }}</td>
+      <td>
+        {% if job.payload.video_id %}
+          <a href="https://www.youtube.com/watch?v={{ job.payload.video_id }}" rel="noreferrer">{{ job.payload.video_id }}</a>
+        {% else %}
+          <span class="muted">—</span>
+        {% endif %}
+      </td>
+      <td><span class="status">{{ job.state }}</span></td>
+      <td class="num">{{ job.attempts }}/{{ job.max_attempts }}</td>
+      <td>{{ job.next_attempt_at or '—' }}</td>
+      <td class="muted">{{ job.error or '' }}</td>
+      <td>
+        {% if job.state in ('failed', 'dead') %}
+        <form method="post" action="/ui/jobs/{{ job.id }}/retry" class="inline">
+          <button type="submit" class="small">Retry</button>
+        </form>
+        {% endif %}
+        {% if job.state in ('queued', 'running', 'failed') %}
+        <form method="post" action="/ui/jobs/{{ job.id }}/cancel" class="inline">
+          <button type="submit" class="small">Cancel</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No download jobs yet. Use “Queue downloads” or wait for the nightly sweep.</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,138 @@
+"""Plex-legal file naming — one sanitiser, one token map, every storage mode (plan §0.7).
+
+Everything that ends up in a Plex library filename passes through :func:`sanitise`, and the
+Plex content-type token is emitted **explicitly** on every file, mapped 1:1 from the app's
+content types.  Inline names reuse the exact track filename Lidarr reported — never a value
+re-derived from a rename template — so a video lands beside its audio file with the same
+prefix (``Artist - Album - 01 - Title`` + `` - Title-video.mp4``).
+
+The 200-character cap truncates **only** the descriptive portion (the cleaned song title):
+the track prefix and the type token are never truncated, because both are load-bearing —
+one for Plex's track association, one for the content-type contract.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Final, get_args
+
+from vibarr.models import ContentType
+
+#: Characters stripped from every generated name component (plan §0.7).
+FORBIDDEN_CHARS: Final[str] = '/:*?"<>|'
+
+#: Hard cap on a generated filename, measured before the ``.mp4`` extension (plan §0.7).
+MAX_FILENAME_CHARS: Final[int] = 200
+
+#: ``content_type`` → Plex filename token.  One-to-one, always written (plan §0.7 table).
+CONTENT_TOKENS: Final[dict[str, str]] = {
+    "music_video": "-video",
+    "live": "-live",
+    "lyrics": "-lyrics",
+    "concert": "-concert",
+    "interview": "-interview",
+    "behind_the_scenes": "-behindthescenes",
+}
+
+#: Separator between the track prefix / artist and the descriptive title.
+SEP: Final[str] = " - "
+
+#: Content-type detection order (plan §0.7).  First match wins.
+INTERVIEW_RE: Final[re.Pattern[str]] = re.compile(r"interview", re.IGNORECASE)
+BEHIND_THE_SCENES_RE: Final[re.Pattern[str]] = re.compile(r"behind the scenes|\bbts\b", re.I)
+CONCERT_RE: Final[re.Pattern[str]] = re.compile(r"\bconcert\b|\blive from\b|\blive at\b", re.I)
+LIVE_RE: Final[re.Pattern[str]] = re.compile(r"\blive\b", re.IGNORECASE)
+LYRICS_RE: Final[re.Pattern[str]] = re.compile(r"lyric", re.IGNORECASE)
+
+_WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+
+
+def sanitise(value: str) -> str:
+    """Replace every forbidden character with a space, collapse runs, strip dots/spaces.
+
+    Applied to every generated component (artist, song title).  The track prefix is *not*
+    passed through this function: it is reused verbatim from the imported filename.
+    """
+    cleaned = value
+    for char in FORBIDDEN_CHARS:
+        cleaned = cleaned.replace(char, " ")
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned)
+    return cleaned.strip(" .")
+
+
+def token_for(content_type: ContentType) -> str:
+    """The Plex filename token for ``content_type``; unknown types are a programming error."""
+    token = CONTENT_TOKENS.get(content_type)
+    if token is None:
+        raise ValueError(f"unknown content type {content_type!r}")
+    return token
+
+
+def detect_content_type(title: str) -> ContentType:
+    """Classify a raw upload title (plan §0.7 adjacency rules)."""
+    if INTERVIEW_RE.search(title):
+        return "interview"
+    if BEHIND_THE_SCENES_RE.search(title):
+        return "behind_the_scenes"
+    if CONCERT_RE.search(title):
+        return "concert"
+    if LIVE_RE.search(title):
+        return "live"
+    if LYRICS_RE.search(title):
+        return "lyrics"
+    return "music_video"
+
+
+def track_prefix(filename: str) -> str:
+    """The exact track filename without its audio extension (never re-derived)."""
+    return Path(filename).stem
+
+
+def _cap(prefix: str, descriptive: str, token: str) -> str:
+    """Truncate ``descriptive`` so the name stays within :data:`MAX_FILENAME_CHARS`."""
+    room = MAX_FILENAME_CHARS - len(prefix) - len(SEP) - len(token)
+    if room < 1:
+        # The prefix alone is at/over budget: never truncate it, keep one descriptive char.
+        room = 1
+    clipped = descriptive[:room].rstrip(" .")
+    return clipped or "video"
+
+
+def global_filename(artist_name: str, song_title: str, content_type: ContentType) -> str:
+    """``<Artist> - <Song><token>.mp4`` — the global layout's name."""
+    token = token_for(content_type)
+    artist = sanitise(artist_name) or "Unknown Artist"
+    descriptive = sanitise(song_title) or "Untitled"
+    capped = _cap(artist, descriptive, token)
+    return f"{artist}{SEP}{capped}{token}.mp4"
+
+
+def inline_filename(prefix: str, song_title: str, content_type: ContentType) -> str:
+    """``<exact track prefix> - <Song><token>.mp4`` — the inline layout's name."""
+    token = token_for(content_type)
+    descriptive = sanitise(song_title) or "Untitled"
+    capped = _cap(prefix, descriptive, token)
+    return f"{prefix}{SEP}{capped}{token}.mp4"
+
+
+def build_filename(
+    mode: str,
+    track_filename: str | None,
+    artist_name: str,
+    song_title: str,
+    content_type: ContentType,
+) -> str:
+    """Filename for ``mode``; ``track_filename`` is the exact imported basename or ``None``.
+
+    ``inline`` and ``symlink`` use the track prefix when a track is linked; without one they
+    fall back to the global name (the caller records ``status='unlinked'`` and an event).
+    """
+    if mode in {"inline", "symlink"} and track_filename:
+        return inline_filename(track_prefix(track_filename), song_title, content_type)
+    return global_filename(artist_name, song_title, content_type)
+
+
+def content_types() -> tuple[str, ...]:
+    """Every supported content type (the 1:1 map's domain), for assertions and docs."""
+    return tuple(get_args(ContentType))

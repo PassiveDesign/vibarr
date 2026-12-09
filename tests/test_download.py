@@ -1,0 +1,669 @@
+"""Download engine tests: argv, failure classes, staging, placement, idempotency, sweep.
+
+Every test drives the real subprocess path with the hand-written stub binary in
+``tests/fixtures/ytdlp/``; nothing here touches the network.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from tests.m3_fixtures import (
+    NOW,
+    album_dir,
+    connect,
+    m3_settings,
+    mp4_bytes,
+    seed_library,
+    stub_control,
+)
+from vibarr import download, faststart, storage
+from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter
+from vibarr.config import Settings
+
+VIDEO_ID = "aaaaaaaaaa1"
+SECOND_ID = "aaaaaaaaaa2"
+FIXTURES = Path(__file__).parent / "fixtures" / "ytdlp"
+
+
+def events(conn: sqlite3.Connection, kind: str) -> list[sqlite3.Row]:
+    return list(conn.execute("SELECT * FROM event WHERE kind = ? ORDER BY id", (kind,)))
+
+
+def payload(row: sqlite3.Row) -> dict[str, object]:
+    return dict(json.loads(str(row["payload_json"])))
+
+
+def test_download_argv_matches_the_plan_exactly(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, _ = library
+    argv = download.build_download_argv(settings, VIDEO_ID)
+    staging = settings.staging_dir / VIDEO_ID
+    assert argv == (
+        str(settings.ytdlp_resolved),
+        "--format",
+        "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[ext=mp4]",
+        "--merge-output-format",
+        "mp4",
+        "--postprocessor-args",
+        "Merger+ffmpeg_o:-movflags +faststart",
+        "--write-info-json",
+        "--write-description",
+        "--write-thumbnail",
+        "--convert-thumbnails",
+        "jpg",
+        "--embed-thumbnail",
+        "--no-playlist",
+        "--no-progress",
+        "--newline",
+        "--download-archive",
+        str(settings.archive_path),
+        "--output",
+        str(staging / f"{VIDEO_ID}.%(ext)s"),
+        f"https://www.youtube.com/watch?v={VIDEO_ID}",
+    )
+    assert "--cookies" not in argv, "no cookies file configured means no --cookies flag"
+
+
+def test_download_argv_passes_the_cookies_copy_last_before_the_url(
+    library: tuple[Settings, sqlite3.Connection], tmp_path: Path
+) -> None:
+    settings, _ = library
+    cookies = tmp_path / "cookies" / "session.txt"
+    argv = download.build_download_argv(settings, VIDEO_ID, cookies=cookies)
+    assert argv[-3:] == ("--cookies", str(cookies), f"https://www.youtube.com/watch?v={VIDEO_ID}")
+
+
+@pytest.mark.parametrize(
+    ("error_class", "samples"),
+    sorted(json.loads((FIXTURES / "error_patterns.json").read_text()).items()),
+)
+def test_failure_classification(error_class: str, samples: list[str]) -> None:
+    expected = None if error_class == "unknown" else error_class
+    for sample in samples:
+        assert download.classify_failure(sample) == expected
+
+
+def test_cookies_copy_is_written_0600_and_never_echoed(
+    library: tuple[Settings, sqlite3.Connection], tmp_path: Path
+) -> None:
+    from vibarr.adapters.ytdlp import cookies_session_copy
+
+    settings, _ = library
+    source = tmp_path / "cookies.txt"
+    source.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    configured = m3_settings(tmp_path / "cfg", VIBARR_COOKIES_FILE=str(source))
+    copy = cookies_session_copy(configured)
+    assert copy is not None
+    assert copy != source, "yt-dlp writes the jar back, so it must get a copy, never the mount"
+    assert copy.stat().st_mode & 0o777 == 0o600
+    assert copy.read_text(encoding="utf-8").startswith("# Netscape")
+
+
+def test_download_places_the_file_inline_with_sidecars_and_events(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+
+    target = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    assert outcome.outcome == "new"
+    assert outcome.path == target
+    assert target.is_file()
+    assert outcome.size_bytes == target.stat().st_size
+    assert outcome.quality == "1080p"
+    assert outcome.yt_dlp_version == "2026.12.06"
+
+    # Sidecars: .nfo, .info.json, .description and the -thumb.jpg artwork.
+    assert target.with_suffix(".nfo").is_file()
+    assert (album_dir(settings) / f"{target.stem}.info.json").is_file()
+    assert (album_dir(settings) / f"{target.stem}.description").is_file()
+    assert (album_dir(settings) / f"{target.stem}-thumb.jpg").is_file()
+    # Album art is never written inside an album directory (plan §0.7 / ASSUMPTIONS #5).
+    assert not (album_dir(settings) / "poster.jpg").exists()
+
+    row = conn.execute("SELECT * FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row is not None
+    assert row["status"] == "downloaded"
+    assert row["path"] == str(target)
+    assert row["size_bytes"] == target.stat().st_size
+    assert row["quality"] == "1080p"
+    assert row["yt_dlp_version"] == "2026.12.06"
+    assert row["downloaded_at"] is not None
+
+    placed = events(conn, "file_placed")
+    assert len(placed) == 1
+    body = payload(placed[0])
+    assert body["mode"] == "inline"
+    assert body["token"] == "-video"
+    assert body["track_prefix"] == "Artist One - Album One - 01 - Song One"
+    assert body["song_title"] == "Song One"
+    assert body["content_type"] == "music_video"
+    assert body["replaced_existing"] is False
+    assert body["final_path"] == str(target)
+
+    # The staging entry is gone after a successful placement; the audio file is untouched.
+    assert not (settings.staging_dir / VIDEO_ID).exists()
+    audio = album_dir(settings) / "Artist One - Album One - 01 - Song One.flac"
+    assert audio.read_bytes() == b"fLaC\x00\x00\x00\x22fixture-audio"
+
+
+def test_second_run_downloads_nothing(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    first = download.sweep(settings, conn)
+    assert first.line() == "1 new, 0 changed"
+    archive_before = settings.archive_path.read_text(encoding="utf-8")
+
+    second = download.sweep(settings, conn)
+    assert second.line() == "0 new, 0 changed"
+    assert second.already == 1
+    assert second.failed == {}
+    assert len(events(conn, "file_placed")) == 1
+    assert settings.archive_path.read_text(encoding="utf-8") == archive_before
+    assert VIDEO_ID in archive_before
+
+
+def test_idempotent_skip_is_recorded_with_the_previous_status(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    download.download_video(settings, conn, VIDEO_ID)
+    conn.execute("UPDATE video SET status = 'failed' WHERE video_id = ?", (VIDEO_ID,))
+    conn.commit()
+
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.outcome == "already"
+    skipped = events(conn, "idempotent_skip")
+    assert len(skipped) == 1
+    assert payload(skipped[0])["previous_status"] == "failed"
+    row = conn.execute("SELECT status FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row is not None and row["status"] == "downloaded"
+
+
+def test_staged_file_is_placed_without_any_subprocess(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    staging = settings.staging_dir / VIDEO_ID
+    staging.mkdir(parents=True)
+    (staging / f"{VIDEO_ID}.mp4").write_bytes(mp4_bytes())
+
+    def explode(argv: list[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" in argv:
+            return ProcessOutcome(returncode=0, stdout="2026.12.06", stderr="")
+        raise AssertionError("yt-dlp must not download when a complete staged file exists")
+
+    adapter = YtDlpAdapter(settings, runner=explode)  # type: ignore[arg-type]
+    outcome = download.download_video(settings, conn, VIDEO_ID, adapter=adapter)
+    assert outcome.outcome == "new"
+
+
+def test_archive_hit_without_a_staged_file_is_reported_not_refetched(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    settings.config_dir.mkdir(parents=True, exist_ok=True)
+    settings.archive_path.write_text(f"youtube {VIDEO_ID}\n", encoding="utf-8")
+
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.outcome == "archived"
+    assert len(events(conn, "archive_skip")) == 1
+    assert not (settings.staging_dir / VIDEO_ID).exists()
+
+
+def test_mdat_first_file_is_remuxed_before_placement(
+    library: tuple[Settings, sqlite3.Connection], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, conn = library
+    stub_control(tmp_path, monkeypatch, {VIDEO_ID: "slowstart"})
+    calls: list[tuple[str, ...]] = []
+
+    def fake_ffmpeg(argv: tuple[str, ...], timeout_s: float) -> ProcessOutcome:
+        calls.append(argv)
+        source = Path(argv[argv.index("-i") + 1])
+        target = Path(argv[-1])
+        assert source.is_file()
+        target.write_bytes(mp4_bytes())
+        return ProcessOutcome(returncode=0, stdout="", stderr="")
+
+    outcome = download.download_video(settings, conn, VIDEO_ID, ffmpeg_runner=fake_ffmpeg)
+    assert outcome.outcome == "new"
+    assert len(calls) == 1
+    assert "-movflags" in calls[0]
+    assert "+faststart" in calls[0]
+    assert outcome.path is not None
+    faststart_ok, _order = faststart.check(outcome.path)
+    assert faststart_ok
+
+
+def test_faststart_survives_when_the_merge_already_produced_it(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+
+    def explode(argv: tuple[str, ...], timeout_s: float) -> ProcessOutcome:
+        raise AssertionError("no remux is needed for a moov-first file")
+
+    outcome = download.download_video(settings, conn, VIDEO_ID, ffmpeg_runner=explode)
+    assert outcome.outcome == "new"
+
+
+def _failure(
+    library: tuple[Settings, sqlite3.Connection],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_class: str,
+) -> download.DownloadError:
+    settings, conn = library
+    stub_control(tmp_path, monkeypatch, {VIDEO_ID: error_class})
+    with pytest.raises(download.DownloadError) as excinfo:
+        download.download_video(settings, conn, VIDEO_ID)
+    return excinfo.value
+
+
+@pytest.mark.parametrize(
+    "error_class", ["geo_blocked", "members_only", "removed", "age_gated", "bot_check", "no_stream"]
+)
+def test_classified_failures_reach_the_caller(
+    library: tuple[Settings, sqlite3.Connection],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_class: str,
+) -> None:
+    error = _failure(library, tmp_path, monkeypatch, error_class)
+    assert error.error_class == error_class
+
+
+def test_bot_check_does_not_retry_and_tells_the_operator_to_mount_cookies(
+    library: tuple[Settings, sqlite3.Connection],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = _failure(library, tmp_path, monkeypatch, "bot_check")
+    assert error.retryable is False
+    assert "cookies" in str(error).lower()
+    settings, _ = library
+    assert str(settings.config_dir) not in str(error)
+
+
+def test_no_media_from_yt_dlp_is_a_no_stream_failure(
+    library: tuple[Settings, sqlite3.Connection], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, conn = library
+    stub_control(tmp_path, monkeypatch, {VIDEO_ID: "nomedia"})
+    with pytest.raises(download.DownloadError) as excinfo:
+        download.download_video(settings, conn, VIDEO_ID)
+    assert excinfo.value.error_class == "no_stream"
+
+
+def test_missing_track_file_falls_back_to_the_global_layout(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, create_track_file=False)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.outcome == "new"
+    assert outcome.path == (
+        settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    )
+    fallback = events(conn, "placement_fallback")
+    assert len(fallback) == 1
+    body = payload(fallback[0])
+    assert body["reason"] == "track_file_missing"
+    assert body["requested_mode"] == "inline"
+    assert body["placed_mode"] == "global"
+    row = conn.execute("SELECT status FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row is not None and row["status"] == "unlinked"
+    conn.close()
+
+
+def test_track_outside_the_music_dir_is_a_path_parity_fallback(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    outside = tmp_path / "elsewhere" / "Artist One - Album One - 01 - Song One.flac"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"fLaC")
+    seed_library(conn, settings, track_path=str(outside))
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.path is not None
+    assert storage.is_within(settings.musicvideos_dir, outcome.path)
+    body = payload(events(conn, "placement_fallback")[0])
+    assert body["reason"] == "path_parity"
+    conn.close()
+
+
+def test_global_mode_names_the_file_artist_song(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.path == (
+        settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    )
+    # Global mode owns the artist folder, so the folder art is allowed there.
+    assert (settings.musicvideos_dir / "Artist One" / "poster.jpg").is_file()
+    assert (settings.musicvideos_dir / "Artist One" / "fanart.jpg").is_file()
+    conn.close()
+
+
+def test_symlink_mode_stores_once_and_links_inline(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="symlink")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    stored = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    link = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    assert outcome.path == stored
+    assert stored.is_file()
+    assert link.is_symlink()
+    assert link.resolve() == stored.resolve()
+    assert len(events(conn, "symlink_created")) == 1
+    conn.close()
+
+
+def test_sweep_counts_failures_per_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID, song_title="Song One")
+    stub_control(tmp_path, monkeypatch, {VIDEO_ID: "removed"})
+    report = download.sweep(settings, conn)
+    assert report.new == 0
+    assert report.failed["removed"] == 1
+    row = conn.execute(
+        "SELECT status, error_class FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert row is not None
+    assert row["status"] == "failed"
+    assert row["error_class"] == "removed"
+    job = conn.execute("SELECT state, error FROM job WHERE type = 'download'").fetchone()
+    assert job is not None and job["state"] == "failed" and "removed" in str(job["error"])
+    conn.close()
+
+
+def test_sweep_downloads_two_videos_concurrently(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_CONCURRENCY="2")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID, song_title="Song One")
+    seed_library(
+        conn,
+        settings,
+        video_id=SECOND_ID,
+        song_title="Song Two",
+        track_filename="Artist One - Album One - 02 - Song Two.flac",
+    )
+    report = download.sweep(settings, conn)
+    assert report.line() == "2 new, 0 changed"
+    placed = events(conn, "file_placed")
+    assert len(placed) == 2
+    assert {payload(row)["video_id"] for row in placed} == {VIDEO_ID, SECOND_ID}
+    jobs = conn.execute("SELECT state FROM job WHERE type = 'download'").fetchall()
+    assert [row["state"] for row in jobs] == ["done", "done"]
+    conn.close()
+
+
+def test_paused_queue_downloads_nothing(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    download.set_paused(conn, True)
+    report = download.sweep(settings, conn)
+    assert report.paused is True
+    assert report.new == 0
+    assert events(conn, "file_placed") == []
+    conn.close()
+
+
+def test_rate_limit_stops_the_sweep(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="1")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    conn.execute(
+        "UPDATE video SET downloaded_at = ? WHERE video_id = ?",
+        (NOW, VIDEO_ID),
+    )
+    conn.commit()
+    assert download.rate_limit_reached(settings, conn) is True
+    report = download.sweep(settings, conn)
+    assert report.rate_limited is True
+    assert report.new == 0
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("quiet", "moment", "expected"),
+    [
+        ("", datetime(2026, 12, 10, 12, 0, tzinfo=UTC), False),
+        ("03:00-06:00", datetime(2026, 12, 10, 4, 0, tzinfo=UTC), True),
+        ("03:00-06:00", datetime(2026, 12, 10, 7, 0, tzinfo=UTC), False),
+        ("23:00-02:00", datetime(2026, 12, 10, 23, 30, tzinfo=UTC), True),
+        ("23:00-02:00", datetime(2026, 12, 10, 1, 30, tzinfo=UTC), True),
+        ("23:00-02:00", datetime(2026, 12, 10, 12, 0, tzinfo=UTC), False),
+    ],
+)
+def test_quiet_hours_window(quiet: str, moment: datetime, expected: bool) -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        settings = m3_settings(Path(directory), VIBARR_QUIET_HOURS=quiet)
+        assert download.within_quiet_hours(settings, moment) is expected
+
+
+def test_orphaned_part_files_are_removed_before_the_sweep(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    album = album_dir(settings)
+    album.mkdir(parents=True, exist_ok=True)
+    orphan = album / "stale-video.mp4.part"
+    orphan.write_bytes(b"partial")
+    download.sweep(settings, conn)
+    assert not orphan.exists()
+    conn.close()
+
+
+def test_reset_interrupted_requeues_downloading_rows(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, status="downloading")
+    assert download.reset_interrupted(conn) == 1
+    row = conn.execute("SELECT status FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row is not None and row["status"] == "discovered"
+    conn.close()
+
+
+def test_download_pool_claims_and_completes_a_job(tmp_path: Path) -> None:
+    """The service path: the pool thread claims the job, downloads and completes it."""
+    import time
+
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    conn.close()
+
+    pool = download.DownloadPool(settings, poll_interval_s=0.05)
+    pool.start()
+    try:
+        deadline = time.monotonic() + 30
+        state = "queued"
+        while time.monotonic() < deadline:
+            observe = connect(settings)
+            try:
+                row = observe.execute(
+                    "SELECT state FROM job WHERE type = 'download' ORDER BY id LIMIT 1"
+                ).fetchone()
+                state = str(row["state"]) if row is not None else "queued"
+            finally:
+                observe.close()
+            if state in {"done", "failed", "dead"}:
+                break
+            time.sleep(0.05)
+    finally:
+        pool.stop()
+    assert state == "done"
+    observe = connect(settings)
+    try:
+        video = observe.execute(
+            "SELECT status, path FROM video WHERE video_id = ?", (VIDEO_ID,)
+        ).fetchone()
+        assert video is not None
+        assert video["status"] == "downloaded"
+        assert Path(str(video["path"])).is_file()
+    finally:
+        observe.close()
+
+
+def test_check_faststart_script_reports_the_box_order(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "check_faststart.py"
+    good = tmp_path / "good.mp4"
+    good.write_bytes(mp4_bytes())
+    slow = tmp_path / "slow.mp4"
+    slow.write_bytes(mp4_bytes(faststart=False))
+
+    ok = subprocess.run(  # noqa: S603 - local script, fixed argv
+        [sys.executable, str(script), str(good)], capture_output=True, text=True, check=False
+    )
+    assert ok.returncode == 0
+    assert "moov-first: yes" in ok.stdout
+
+    bad = subprocess.run(  # noqa: S603 - local script, fixed argv
+        [sys.executable, str(script), str(slow)], capture_output=True, text=True, check=False
+    )
+    assert bad.returncode == 1
+    assert "moov-first: no" in bad.stdout
+
+
+def test_upgrade_ytdlp_installs_under_the_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vibarr import cli
+
+    settings = m3_settings(tmp_path)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(argv: list[str], *, timeout: float) -> None:
+        calls.append(tuple(argv))
+
+    monkeypatch.setattr(cli, "_run", fake_run)
+    code = cli._upgrade_ytdlp(settings, "2026.12.06")
+    assert calls, "the installer must run at least one command"
+    assert str(settings.config_dir / "tools") in " ".join(calls[0])
+    assert any("yt-dlp==2026.12.06" in argument for call in calls for argument in call)
+    assert code in {0, 1}  # the stub environment may not have created the console script
+
+
+def test_pool_claims_due_failed_jobs_but_not_exhausted_ones(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    from vibarr import worker
+
+    retryable = worker.enqueue(conn, "download", {"video_id": VIDEO_ID})
+    conn.execute(
+        "UPDATE job SET state = 'failed', attempts = 1, max_attempts = 3, "
+        "next_attempt_at = '2020-01-01T00:00:00Z' WHERE id = ?",
+        (retryable,),
+    )
+    exhausted = worker.enqueue(conn, "download", {"video_id": SECOND_ID})
+    conn.execute(
+        "UPDATE job SET state = 'failed', attempts = 3, max_attempts = 3, "
+        "next_attempt_at = '2020-01-01T00:00:00Z' WHERE id = ?",
+        (exhausted,),
+    )
+    conn.commit()
+
+    claimed = download._claimed_download_jobs(conn, 5)
+    assert [video_id for _job_id, video_id in claimed] == [VIDEO_ID]
+    state = conn.execute("SELECT state, attempts FROM job WHERE id = ?", (retryable,)).fetchone()
+    assert state["state"] == "running"
+    assert state["attempts"] == 2
+    conn.close()
+
+
+def test_relink_moves_a_placed_global_file_inline(tmp_path: Path) -> None:
+    """§M3.2 relink move: the file follows the new track link, both decisions are logged."""
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, with_track=False)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.path is not None
+    assert storage.is_within(settings.musicvideos_dir, outcome.path)
+    assert outcome.path.is_file()
+
+    # The video is now linked to a track that lives in the album directory.
+    album = album_dir(settings)
+    album.mkdir(parents=True, exist_ok=True)
+    track = album / "Artist One - Album One - 01 - Song One.flac"
+    track.write_bytes(b"fLaC")
+    cursor = conn.execute(
+        "INSERT INTO track_ref (artist_id, title, title_variants, album_title, album_year, "
+        "duration_ms, absolute_track_number, filename, path, created_at, updated_at) "
+        "VALUES (1, 'Song One', '[]', 'Album One', 2010, 214000, 1, ?, ?, ?, ?)",
+        (track.name, str(track), NOW, NOW),
+    )
+    track_ref_id = int(cursor.lastrowid or 0)
+    conn.execute(
+        "UPDATE video SET track_ref_id = ?, status = 'unlinked' WHERE video_id = ?",
+        (track_ref_id, VIDEO_ID),
+    )
+    conn.commit()
+
+    moved = download.relink_move(settings, conn, VIDEO_ID)
+    expected = album / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    assert moved == expected
+    assert expected.is_file()
+    assert not outcome.path.exists()
+    assert expected.with_suffix(".nfo").is_file()
+    kinds = [row["kind"] for row in conn.execute("SELECT kind FROM event ORDER BY id")]
+    assert kinds.count("file_placed") == 2
+    assert "file_removed" in kinds
+    conn.close()
+
+
+def test_imvdb_director_is_written_when_the_source_is_enabled(tmp_path: Path) -> None:
+    from vibarr.adapters.imvdb import ImvdbVideo
+
+    csv = tmp_path / "imvdb.csv"
+    csv.write_text("fixture-mbid,42\n", encoding="utf-8")
+    settings = m3_settings(
+        tmp_path,
+        VIBARR_IMVDB_ENABLED="true",
+        VIBARR_IMVDB_KEY="fixture-key",
+        VIBARR_IMVDB_ENTITY_CSV=str(csv),
+    )
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    conn.execute("UPDATE artist SET mbid = 'fixture-mbid' WHERE id = 1")
+    conn.commit()
+
+    class FakeImvdb:
+        def artist_videos(self, entity_id: int) -> tuple[ImvdbVideo, ...]:
+            assert entity_id == 42
+            return (
+                ImvdbVideo(
+                    imvdb_id=7,
+                    song_title="Song One",
+                    year=2010,
+                    artists=("Artist One",),
+                    youtube_id=VIDEO_ID,
+                    director="Fixture Director",
+                ),
+            )
+
+    outcome = download.download_video(settings, conn, VIDEO_ID, imvdb_adapter=FakeImvdb())
+    assert outcome.path is not None
+    nfo_text = outcome.path.with_suffix(".nfo").read_text(encoding="utf-8")
+    assert "<director>Fixture Director</director>" in nfo_text
+    conn.close()

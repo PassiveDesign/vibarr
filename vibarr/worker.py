@@ -14,7 +14,7 @@ import logging
 import random
 import sqlite3
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -30,6 +30,17 @@ Handler = Callable[[Settings, sqlite3.Connection, Mapping[str, object]], None]
 
 MAX_BACKOFF_S = 300
 POLL_INTERVAL_S = 5.0
+
+#: Job types the general worker owns.  ``download`` belongs to the download pool, which runs
+#: ``VIBARR_CONCURRENCY`` of them at a time and applies its own pacing.
+WORKER_JOB_TYPES: tuple[str, ...] = (
+    "sync_artists",
+    "sync_tracks",
+    "resolve_channels",
+    "discover",
+    "plex_refresh",
+    "cleanup",
+)
 
 
 def now_iso() -> str:
@@ -74,40 +85,67 @@ def requeue_running(conn: sqlite3.Connection) -> int:
     return cursor.rowcount
 
 
-def claim_next(conn: sqlite3.Connection) -> sqlite3.Row | None:
-    """Claim the highest-priority due job, marking it ``running``."""
-    row = conn.execute(
-        "SELECT * FROM job WHERE state = 'queued' "
-        "OR (state = 'failed' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?) "
-        "ORDER BY priority DESC, id ASC LIMIT 1",
-        (now_iso(),),
-    ).fetchone()
-    if row is None:
-        return None
-    conn.execute(
-        "UPDATE job SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ?",
-        (now_iso(), int(row["id"])),
+def claim_next(
+    conn: sqlite3.Connection, *, types: Sequence[str] | None = None
+) -> sqlite3.Row | None:
+    """Claim the highest-priority due job, marking it ``running``.
+
+    A job is admissible only while ``attempts < max_attempts`` — the rule that makes
+    ``POST /api/queue/{id}/retry`` grant exactly one more attempt (``max_attempts =
+    attempts + 1``) instead of resetting the counter.  ``types`` restricts the claim to a
+    subset of job types, which is how the download pool and the general worker split the
+    queue without ever claiming each other's jobs.
+    """
+    sql = (
+        "UPDATE job SET state = 'running', attempts = attempts + 1, updated_at = ? "
+        "WHERE id = (SELECT id FROM job WHERE (state = 'queued' OR "
+        "(state = 'failed' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?)) "
+        "AND attempts < max_attempts%s ORDER BY priority DESC, id ASC LIMIT 1) RETURNING *"
     )
-    claimed = conn.execute("SELECT * FROM job WHERE id = ?", (int(row["id"]),)).fetchone()
-    return cast(sqlite3.Row, claimed)
+    parameters: list[object] = [now_iso(), now_iso()]
+    if types:
+        placeholders = ", ".join("?" for _ in types)
+        sql = sql % f" AND type IN ({placeholders})"
+        parameters.extend(str(job_type) for job_type in types)
+    else:
+        sql = sql % ""
+    row = conn.execute(sql, tuple(parameters)).fetchone()
+    conn.commit()
+    return cast(sqlite3.Row, row) if row is not None else None
+
+
+def kill_job(conn: sqlite3.Connection, job_id: int, error: str) -> str:
+    """Mark a job ``dead`` without burning further attempts (a non-retryable failure)."""
+    conn.execute(
+        "UPDATE job SET state = 'dead', error = ?, updated_at = ? WHERE id = ?",
+        (error[:1000], now_iso(), job_id),
+    )
+    conn.commit()
+    return "dead"
 
 
 def complete_job(conn: sqlite3.Connection, job_id: int) -> None:
-    """Mark a job ``done``."""
+    """Mark a job ``done`` (only if it is still ``running`` — a cancel wins)."""
     conn.execute(
-        "UPDATE job SET state = 'done', error = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE job SET state = 'done', error = NULL, updated_at = ? "
+        "WHERE id = ? AND state = 'running'",
         (now_iso(), job_id),
     )
 
 
 def fail_job(conn: sqlite3.Connection, job_id: int, error: str) -> str:
     """Record a failed attempt; return the resulting state (``failed`` or ``dead``)."""
-    row = conn.execute("SELECT attempts, max_attempts FROM job WHERE id = ?", (job_id,)).fetchone()
+    row = conn.execute(
+        "SELECT attempts, max_attempts, state FROM job WHERE id = ?", (job_id,)
+    ).fetchone()
+    if row is not None and str(row["state"]) != "running":
+        return str(row["state"])
     attempts = int(row["attempts"]) if row is not None else 1
     max_attempts = int(row["max_attempts"]) if row is not None else 1
     if attempts >= max_attempts:
         conn.execute(
-            "UPDATE job SET state = 'dead', error = ?, updated_at = ? WHERE id = ?",
+            "UPDATE job SET state = 'dead', error = ?, updated_at = ? "
+            "WHERE id = ? AND state = 'running'",
             (error[:1000], now_iso(), job_id),
         )
         return "dead"
@@ -115,7 +153,7 @@ def fail_job(conn: sqlite3.Connection, job_id: int, error: str) -> str:
     next_attempt = (datetime.now(UTC) + timedelta(seconds=delay)).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
         "UPDATE job SET state = 'failed', error = ?, next_attempt_at = ?, updated_at = ? "
-        "WHERE id = ?",
+        "WHERE id = ? AND state = 'running'",
         (error[:1000], next_attempt, now_iso(), job_id),
     )
     return "failed"
@@ -187,6 +225,18 @@ def run_discover(
     logger.info("discovery finished", extra={"event": "discovery_finished", **summary})
 
 
+def run_download(
+    settings: Settings, conn: sqlite3.Connection, payload: Mapping[str, object]
+) -> None:
+    """Download one video (payload ``{"video_id": ...}``) through the M3 engine."""
+    from vibarr import download
+
+    video_id = payload.get("video_id")
+    if not isinstance(video_id, str) or not video_id:
+        raise ValueError("a download job requires a string video_id")
+    download.download_video(settings, conn, video_id)
+
+
 def _musicbrainz() -> MusicBrainzAdapter:
     from vibarr.adapters.base import HttpJsonTransport
     from vibarr.adapters.musicbrainz import MusicBrainzAdapter
@@ -201,6 +251,7 @@ def default_handlers() -> dict[str, Handler]:
         "sync_tracks": run_sync_tracks,
         "resolve_channels": run_resolve_channels,
         "discover": run_discover,
+        "download": run_download,
     }
 
 
@@ -208,9 +259,11 @@ def run_once(
     settings: Settings,
     conn: sqlite3.Connection,
     handlers: Mapping[str, Handler] | None = None,
+    *,
+    types: Sequence[str] | None = None,
 ) -> int | None:
     """Claim and execute at most one job; return its id (or ``None``)."""
-    row = claim_next(conn)
+    row = claim_next(conn, types=types)
     if row is None:
         return None
     job_id = int(row["id"])
@@ -269,7 +322,12 @@ class Worker(threading.Thread):
         try:
             while not self._stop.is_set():
                 try:
-                    job_id = run_once(self._settings, self._conn, self._handlers)
+                    job_id = run_once(
+                        self._settings,
+                        self._conn,
+                        self._handlers,
+                        types=WORKER_JOB_TYPES,
+                    )
                 except Exception:  # noqa: BLE001 - the loop must survive a bad job
                     logger.exception("worker loop error", extra={"event": "worker_error"})
                     job_id = None
@@ -279,7 +337,7 @@ class Worker(threading.Thread):
             self._conn.close()
 
     def stop(self) -> None:
-        """Ask the loop to exit and wait for the thread."""
+        """Stop taking jobs and let the in-flight one finish within the drain timeout."""
         self._stop.set()
         if self.is_alive():
-            self.join(timeout=10)
+            self.join(timeout=self._settings.drain_timeout_s)

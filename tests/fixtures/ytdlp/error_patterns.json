@@ -1,0 +1,24 @@
+{
+  "bot_check": [
+    "ERROR: [youtube] aaaaaaaaaa1: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp",
+    "ERROR: [youtube] aaaaaaaaaa1: Sign in to confirm you\u2019re not a bot. Use --cookies for the authentication."
+  ],
+  "age_gated": [
+    "ERROR: [youtube] aaaaaaaaaa2: Sign in to confirm your age. This video may be inappropriate for some users."
+  ],
+  "members_only": [
+    "ERROR: [youtube] aaaaaaaaaa3: Join this channel to get access to members-only content like this video, and other exclusive perks."
+  ],
+  "geo_blocked": [
+    "ERROR: [youtube] aaaaaaaaaa4: The uploader has not made this video available in your country"
+  ],
+  "removed": [
+    "ERROR: [youtube] aaaaaaaaaa5: Video unavailable. This video has been removed by the uploader"
+  ],
+  "no_stream": [
+    "ERROR: [youtube] aaaaaaaaaa6: Requested format is not available. Use --list-formats for a list of available formats"
+  ],
+  "unknown": [
+    "ERROR: unable to write data: [Errno 28] No space left on device"
+  ]
+}

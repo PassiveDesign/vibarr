@@ -22,9 +22,11 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
+from vibarr import download as download_engine
 from vibarr import matching
-from vibarr.api.deps import get_db, require_api_key
+from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.api.routes_artists import VIDEO_STATUSES
+from vibarr.config import Settings
 from vibarr.discovery import record_event
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
@@ -103,6 +105,15 @@ def video_payload(row: sqlite3.Row) -> dict[str, object]:
         "track_ref_id": track_ref_id,
         "track_title": str(row["track_title"]) if row["track_title"] is not None else None,
         "unlinked": track_ref_id is None,
+        "path": str(row["path"]) if row["path"] is not None else None,
+        "size_bytes": int(row["size_bytes"]) if row["size_bytes"] is not None else None,
+        "quality": str(row["quality"]) if row["quality"] is not None else None,
+        "yt_dlp_version": (
+            str(row["yt_dlp_version"]) if row["yt_dlp_version"] is not None else None
+        ),
+        "downloaded_at": (str(row["downloaded_at"]) if row["downloaded_at"] is not None else None),
+        "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
+        "content_type": str(row["content_type"]),
         "signals": _decode_signals(row["signals_json"]),
         "candidate": candidate,
     }
@@ -172,8 +183,14 @@ def relink_video(
     track_ref_id: int,
     *,
     actor: str = "user",
+    settings: Settings | None = None,
 ) -> dict[str, object]:
-    """Link an unlinked video to a track of the same artist; never moves a file."""
+    """Link an unlinked video to a track of the same artist and re-place its file.
+
+    The row update is identical to M2; the M3 addition is that an *already placed* file is
+    moved from the global layout into the inline layout under the atomic rule (§M3.2), so the
+    filename finally matches the track it now belongs to.
+    """
     row = video_row(conn, video_id)
     track = conn.execute(
         "SELECT id, artist_id, title, title_variants, album_title, album_year, duration_ms "
@@ -227,6 +244,8 @@ def relink_video(
         },
     )
     conn.commit()
+    if settings is not None and row["status"] in {"unlinked", "downloaded"}:
+        download_engine.relink_move(settings, conn, video_id)
     return video_payload(video_row(conn, video_id))
 
 
@@ -314,5 +333,11 @@ def post_reject(request: Request, video_id: str) -> dict[str, object]:
 
 @router.post("/videos/{video_id}/relink")
 def post_relink(request: Request, video_id: str, body: RelinkRequest) -> dict[str, object]:
-    """Link a video to a track of the same artist (never guesses, never moves files)."""
-    return relink_video(get_db(request), video_id, body.track_ref_id, actor="user")
+    """Link a video to a track of the same artist; moves an already-placed file inline."""
+    return relink_video(
+        get_db(request),
+        video_id,
+        body.track_ref_id,
+        actor="user",
+        settings=get_settings(request),
+    )

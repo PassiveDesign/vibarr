@@ -17,11 +17,11 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
-from vibarr import __version__, db, storage
-from vibarr.api import deps, metrics, routes_artists, routes_videos
+from vibarr import __version__, db, download, storage
+from vibarr.api import deps, metrics, routes_artists, routes_queue, routes_videos
 from vibarr.config import Settings, load_settings, startup_warnings
 from vibarr.log import bind_role, configure_logging
-from vibarr.scheduler import ArtistRefreshScheduler, refresh_configured
+from vibarr.scheduler import ArtistRefreshScheduler, NightlySweepScheduler, refresh_configured
 from vibarr.ui import routes as ui_routes
 from vibarr.worker import Worker, requeue_running
 
@@ -84,11 +84,17 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
         app.state.ytdlp_version = ytdlp_version
 
         scheduler: ArtistRefreshScheduler | None = None
+        sweep_scheduler: NightlySweepScheduler | None = None
         worker_thread: Worker | None = None
+        download_pool: download.DownloadPool | None = None
         if enable_background:
             requeued = requeue_running(conn)
             worker_thread = Worker(runtime)
             worker_thread.start()
+            download_pool = download.DownloadPool(runtime)
+            download_pool.start()
+            sweep_scheduler = NightlySweepScheduler(runtime)
+            sweep_scheduler.start()
             if refresh_configured(runtime):
                 scheduler = ArtistRefreshScheduler(runtime)
                 scheduler.start()
@@ -106,6 +112,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
                 "partial_files_removed": len(removals),
                 "ytdlp": ytdlp_version,
                 "worker": worker_thread is not None,
+                "download_pool": download_pool is not None,
                 "scheduler": scheduler is not None,
             },
         )
@@ -114,6 +121,10 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
         finally:
             if scheduler is not None:
                 scheduler.shutdown()
+            if sweep_scheduler is not None:
+                sweep_scheduler.shutdown()
+            if download_pool is not None:
+                download_pool.stop()
             if worker_thread is not None:
                 worker_thread.stop()
             conn.close()
@@ -122,6 +133,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
     app.include_router(metrics.router)
     app.include_router(routes_artists.router)
     app.include_router(routes_videos.router)
+    app.include_router(routes_queue.router)
     app.include_router(ui_routes.router)
     app.mount("/ui/static", StaticFiles(directory=_STATIC_DIR), name="ui-static")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -36,3 +37,15 @@ def settings(tmp_path: Path) -> Settings:
         "VIBARR_API_KEY": TEST_API_KEY,
     }
     return load_settings(environ)
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> Iterator[tuple[Settings, sqlite3.Connection]]:
+    """A migrated database with one artist, one track and one approved video (M3 tests)."""
+    from tests.m3_fixtures import connect, m3_settings, seed_library
+
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    yield settings, conn
+    conn.close()

@@ -17,8 +17,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
-from vibarr import channels, worker
-from vibarr.api import routes_videos
+from vibarr import channels, download, worker
+from vibarr.api import routes_queue, routes_videos
 from vibarr.api.deps import get_db, get_settings
 from vibarr.api.routes_artists import _artist_row, artist_summaries
 from vibarr.channels import UC_RE, parse_youtube_target
@@ -205,5 +205,90 @@ async def relink_video_form(request: Request, video_id: str) -> RedirectResponse
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="track_ref_id required"
         )
-    routes_videos.relink_video(get_db(request), video_id, int(raw_track_id), actor="user")
+    routes_videos.relink_video(
+        get_db(request),
+        video_id,
+        int(raw_track_id),
+        actor="user",
+        settings=get_settings(request),
+    )
     return RedirectResponse(url="/ui/videos", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/jobs", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def jobs_page(request: Request) -> HTMLResponse:
+    """The download queue: pacing state, per-job state, retry/cancel and check-now."""
+    conn = get_db(request)
+    settings = get_settings(request)
+    rows = conn.execute(
+        "SELECT id, type, state, payload_json, attempts, max_attempts, priority, "
+        "next_attempt_at, log_path, error, created_at, updated_at FROM job "
+        "WHERE type = 'download' ORDER BY id DESC LIMIT 200"
+    ).fetchall()
+    artists = conn.execute(
+        "SELECT a.id, a.name, COUNT(v.video_id) AS pending FROM artist a "
+        "JOIN video v ON v.artist_id = a.id "
+        "WHERE v.status IN ('discovered', 'failed', 'queued') "
+        "AND v.decision IN ('auto', 'approved') "
+        "GROUP BY a.id ORDER BY a.name"
+    ).fetchall()
+    return templates.TemplateResponse(
+        request=request,
+        name="jobs.html",
+        context={
+            "jobs": [routes_queue.job_payload(row) for row in rows],
+            "artists": [
+                {"id": int(row["id"]), "name": str(row["name"]), "pending": int(row["pending"])}
+                for row in artists
+            ],
+            "paused": download.paused(conn),
+            "quiet_hours": settings.quiet_hours,
+            "concurrency": settings.concurrency,
+            "sweep_cron": settings.sweep_cron,
+            "max_per_hour": settings.max_downloads_per_hour,
+            "downloaded_last_hour": download.downloads_in_last_hour(conn),
+        },
+    )
+
+
+@router.post("/jobs/pause", dependencies=[Depends(require_ui_auth)])
+def pause_jobs_form(request: Request) -> RedirectResponse:
+    """Pause the queue (in-flight downloads continue)."""
+    conn = get_db(request)
+    download.set_paused(conn, True)
+    conn.commit()
+    return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/jobs/resume", dependencies=[Depends(require_ui_auth)])
+def resume_jobs_form(request: Request) -> RedirectResponse:
+    """Resume the queue."""
+    conn = get_db(request)
+    download.set_paused(conn, False)
+    conn.commit()
+    return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/jobs/{job_id}/retry", dependencies=[Depends(require_ui_auth)])
+def retry_job_form(request: Request, job_id: int) -> RedirectResponse:
+    """Grant one more attempt to a failed job."""
+    routes_queue.retry_job(get_db(request), job_id, actor="user")
+    return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/jobs/{job_id}/cancel", dependencies=[Depends(require_ui_auth)])
+def cancel_job_form(request: Request, job_id: int) -> RedirectResponse:
+    """Cancel a queued job or terminate a running download."""
+    routes_queue.cancel_job(get_db(request), job_id, actor="user")
+    return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/jobs/sweep", dependencies=[Depends(require_ui_auth)])
+async def sweep_jobs_form(request: Request) -> RedirectResponse:
+    """Check now: enqueue one artist's approved videos (or every artist's)."""
+    raw_artist = await form_value(request, "artist_id")
+    conn = get_db(request)
+    artist_ids = [int(raw_artist)] if raw_artist.isdigit() else None
+    videos = download.downloadable_videos(conn, artist_ids=artist_ids)
+    download.enqueue_download_jobs(conn, videos)
+    return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
