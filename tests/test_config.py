@@ -1,0 +1,160 @@
+"""Config loader: defaults, fail-fast validation, derived paths, redaction, privilege drop."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+
+import pydantic
+import pytest
+
+from vibarr import cli
+from vibarr.config import (
+    DEFAULT_SCORE_KEYWORDS,
+    SECRET_FIELD_NAMES,
+    SettingsError,
+    load_settings,
+    startup_warnings,
+)
+from vibarr.log import REDACTED, JsonFormatter, RedactionFilter, job_context
+
+
+def test_defaults() -> None:
+    settings = load_settings({})
+    assert settings.port == 8484
+    assert settings.puid == 1000
+    assert settings.pgid == 1000
+    assert settings.concurrency == 2
+    assert settings.output_mode == "inline"
+    assert settings.artist_source == "lidarr"
+    assert settings.write_nfo is True
+    assert settings.score_keywords == DEFAULT_SCORE_KEYWORDS
+    assert settings.api_key == ""
+
+
+def test_invalid_values_are_all_listed() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings(
+            {
+                "VIBARR_CONCURRENCY": "9",
+                "VIBARR_PORT": "not-a-port",
+                "VIBARR_OUTPUT_MODE": "magic",
+            }
+        )
+    message = str(excinfo.value)
+    assert "VIBARR_CONCURRENCY: must be 1–4" in message
+    assert "VIBARR_PORT: must be an integer" in message
+    assert "VIBARR_OUTPUT_MODE: must be one of inline, global, symlink" in message
+
+
+def test_booleans_csv_and_paths() -> None:
+    settings = load_settings(
+        {
+            "VIBARR_WRITE_NFO": "false",
+            "VIBARR_SCORE_KEYWORDS": "live, lyric ,, karaoke",
+            "VIBARR_COOKIES_FILE": "",
+        }
+    )
+    assert settings.write_nfo is False
+    assert settings.score_keywords == ("live", "lyric", "karaoke")
+    assert settings.cookies_file is None
+
+
+def test_relative_path_is_rejected() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_DB_PATH": "vibarr.db"})
+    assert "VIBARR_DB_PATH: must be an absolute path" in str(excinfo.value)
+
+
+def test_timezone_and_quiet_hours_and_cron() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings(
+            {
+                "VIBARR_TIMEZONE": "Mars/Olympus",
+                "VIBARR_QUIET_HOURS": "25:00-26:00",
+                "VIBARR_SWEEP_CRON": "every night",
+            }
+        )
+    message = str(excinfo.value)
+    assert "VIBARR_TIMEZONE: must be an IANA timezone name" in message
+    assert "VIBARR_QUIET_HOURS: must be empty or HH:MM-HH:MM" in message
+    assert "VIBARR_SWEEP_CRON: must be a 5-field crontab expression" in message
+
+    accepted = load_settings({"VIBARR_TIMEZONE": "Etc/UTC", "VIBARR_QUIET_HOURS": "23:00-06:30"})
+    assert accepted.quiet_hours == "23:00-06:30"
+
+
+def test_url_validation() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_LIDARR_URL": "lidarr:8686"})
+    assert "VIBARR_LIDARR_URL: must be an http(s) URL" in str(excinfo.value)
+
+
+def test_review_min_cannot_exceed_auto_accept() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_SCORE_REVIEW_MIN": "90", "VIBARR_SCORE_AUTO_ACCEPT": "80"})
+    assert "VIBARR_SCORE_REVIEW_MIN" in str(excinfo.value)
+
+
+def test_derived_values(settings: object) -> None:
+    from vibarr.config import Settings
+
+    assert isinstance(settings, Settings)
+    assert settings.config_dir == settings.db_path.parent
+    assert settings.staging_dir == settings.musicvideos_dir / ".staging"
+    assert settings.archive_path == settings.config_dir / "download_archive.txt"
+
+
+def test_secrets_are_never_echoed_in_errors() -> None:
+    secret = "correct horse battery staple"
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_CONCURRENCY": "0", "VIBARR_API_KEY": secret})
+    assert secret not in str(excinfo.value)
+
+
+def test_secret_values_excludes_empty(settings: object) -> None:
+    from vibarr.config import Settings
+
+    assert isinstance(settings, Settings)
+    assert settings.secret_values() == ("test-api-key",)
+    for name in SECRET_FIELD_NAMES:
+        assert hasattr(settings, name)
+
+
+def test_settings_are_frozen() -> None:
+    settings = load_settings({})
+    with pytest.raises(pydantic.ValidationError):
+        settings.port = 9999  # type: ignore[misc]
+
+
+def test_startup_warnings_name_the_missing_variables() -> None:
+    warnings = startup_warnings(load_settings({}))
+    assert any("VIBARR_LIDARR_URL" in warning for warning in warnings)
+    assert any("VIBARR_LIDARR_API_KEY" in warning for warning in warnings)
+
+
+def test_privilege_drop_is_noop_when_not_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    assert cli.drop_privileges(1000, 1000) is False
+
+
+def test_redaction_filter_removes_secret_from_the_record() -> None:
+    secret = "s3cr3t-api-value"
+    record = logging.LogRecord(
+        "vibarr.test", logging.INFO, __file__, 1, "key is %s", (secret,), None
+    )
+    RedactionFilter([secret]).filter(record)
+    assert secret not in record.getMessage()
+    assert REDACTED in record.getMessage()
+
+
+def test_json_formatter_records_job_id_and_role() -> None:
+    record = logging.LogRecord("vibarr.test", logging.INFO, __file__, 1, "hello", (), None)
+    with job_context("42"):
+        payload = json.loads(JsonFormatter().format(record))
+    assert payload["message"] == "hello"
+    assert payload["job_id"] == "42"
+    assert payload["role"] in {"cli", "api", "worker"}
+    assert payload["level"] == "INFO"
+    assert payload["ts"].endswith("Z")

@@ -1,0 +1,36 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and push the image to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          image=ghcr.io/passivedesign/vibarr
+          short_sha=$(git rev-parse --short HEAD)
+          tags="$image:latest $image:sha-$short_sha"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tags="$image:${GITHUB_REF_NAME} $image:latest"
+          fi
+          build_args=""
+          for tag in $tags; do
+            build_args="$build_args -t $tag"
+          done
+          docker build $build_args .
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          for tag in $tags; do
+            docker push "$tag"
+          done

@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vibarr"
+version = "0.1.0"
+description = "Artist-first archiver for official music videos — Lidarr artists in, Plex-ready music videos out"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.165.2",
+    "uvicorn==0.56.0",
+    "pydantic==2.14.4",
+    "httpx==0.29.0",
+    "tenacity==9.2.1",
+    "APScheduler==3.11.3",
+    "mutagen==1.48.1",
+    "Jinja2==3.1.6",
+    "ytmusicapi==1.12.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+]
+
+[project.scripts]
+vibarr = "vibarr.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["vibarr*"]
+
+[tool.setuptools.package-data]
+vibarr = ["migrations/*.sql"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+disallow_any_explicit = true
+warn_unused_ignores = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["apscheduler.*", "mutagen.*", "ytmusicapi.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

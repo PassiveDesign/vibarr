@@ -1,0 +1,39 @@
+# Local values — never committed (see .gitignore)
+.env
+LOCAL-ENV.md
+cookies.txt
+data/
+
+# Working documents — never committed
+plan.md
+research/
+
+# Database artifacts
+*.db
+*.db-wal
+*.db-shm
+
+# In-progress downloads
+*.part
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Node / build (web UI tooling)
+node_modules/
+dist/
+build/
+
+# Logs / OS
+*.log
+.DS_Store

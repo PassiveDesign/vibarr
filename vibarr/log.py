@@ -1,0 +1,117 @@
+"""Structured JSON logs with ``job_id`` binding and secret redaction.
+
+Every record is a single JSON object.  Records carry the current ``job_id`` (``"-"`` when
+outside a job), the process role and any structured extras passed via ``extra=``.  A filter
+replaces the configured secret values with ``<redacted>`` before formatting, so a secret can
+never reach stdout, a log file or a CI log.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import TextIO
+
+REDACTED = "<redacted>"
+
+_job_id: ContextVar[str] = ContextVar("vibarr_job_id", default="-")
+_role: ContextVar[str] = ContextVar("vibarr_role", default="cli")
+
+_STANDARD_ATTRS: frozenset[str] = frozenset(
+    vars(logging.LogRecord("vibarr", logging.INFO, __file__, 0, "", (), None))
+) | {"message", "asctime"}
+
+
+def bind_role(role: str) -> None:
+    """Set the process role recorded on every log line (``api``, ``worker``, ``cli``)."""
+    _role.set(role)
+
+
+def current_job_id() -> str:
+    """The ``job_id`` bound to the current context, or ``"-"``."""
+    return _job_id.get()
+
+
+@contextmanager
+def job_context(job_id: str) -> Iterator[None]:
+    """Bind ``job_id`` for every log record emitted inside the block."""
+    token = _job_id.set(job_id)
+    try:
+        yield
+    finally:
+        _job_id.reset(token)
+
+
+def redact(text: str, secrets: Iterable[str]) -> str:
+    """Replace every non-empty secret value in ``text`` with ``<redacted>``."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, REDACTED)
+    return text
+
+
+class RedactionFilter(logging.Filter):
+    """Rewrites a record's message so configured secrets never leave the process."""
+
+    def __init__(self, secrets: Iterable[str]) -> None:
+        super().__init__()
+        self._secrets: tuple[str, ...] = tuple(secret for secret in secrets if secret)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not self._secrets:
+            return True
+        message = redact(record.getMessage(), self._secrets)
+        record.msg = message
+        record.args = ()
+        if record.exc_info is not None and record.exc_text is not None:
+            record.exc_text = redact(record.exc_text, self._secrets)
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    """Render a log record as one JSON object per line."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, object] = {
+            "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+            "level": record.levelname,
+            "logger": record.name,
+            "role": _role.get(),
+            "job_id": str(getattr(record, "job_id", _job_id.get())),
+            "message": record.getMessage(),
+        }
+        for key, value in record.__dict__.items():
+            if key in _STANDARD_ATTRS or key in payload:
+                continue
+            payload[key] = value
+        if record.exc_info is not None:
+            payload["exc_info"] = self.formatException(record.exc_info)
+        return json.dumps(payload, default=str, ensure_ascii=False)
+
+
+def configure_logging(settings: object, *, stream: TextIO | None = None) -> logging.Handler:
+    """Install the JSON handler (with redaction) on the root logger.
+
+    ``settings`` is a :class:`vibarr.config.Settings`; it is typed as ``object`` here only so
+    this module stays importable without a settings instance for unit tests.
+    """
+    secret_values: tuple[str, ...] = ()
+    if hasattr(settings, "secret_values"):
+        secret_values = tuple(settings.secret_values())
+    log_level: str = getattr(settings, "log_level", "INFO")
+
+    handler = logging.StreamHandler(stream if stream is not None else sys.stderr)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(RedactionFilter(secret_values))
+
+    root = logging.getLogger()
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+    root.addHandler(handler)
+    root.setLevel(log_level)
+    return handler

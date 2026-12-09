@@ -1,0 +1,23 @@
+services:
+  vibarr:
+    image: ghcr.io/passivedesign/vibarr:latest
+    container_name: vibarr
+    env_file: .env
+    ports:
+      - "8484:8484"
+    volumes:
+      # Replace each host path with your own.
+      - /your/config:/config
+      - /your/music:/music
+      - /your/musicvideos:/musicvideos
+      # Optional read-only cookie jar; yt-dlp writes to a copy under /config.
+      # - /your/cookies:/cookies:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    # The service starts as root, takes ownership of /config, then drops to VIBARR_PUID:VIBARR_PGID
+    # in-process.  Set both to an account that can write the music share (on Unraid that is 99:100).
+    # environment:
+    #   VIBARR_PUID: "99"
+    #   VIBARR_PGID: "100"
