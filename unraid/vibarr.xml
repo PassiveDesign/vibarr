@@ -59,8 +59,8 @@
           Description="Where global-layout videos, staging files and artwork are written."
           Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Media/MusicVideos</Config>
 
-  <Config Name="Cookies (optional)" Target="/cookies" Default="" Mode="ro"
-          Description="Read-only mount holding cookies.txt, used when YouTube asks for a bot check. Leave empty to run without cookies."
+  <Config Name="Cookies" Target="/cookies" Default="" Mode="ro"
+          Description="Read-only mount holding cookies.txt. Required in practice: YouTube bot-checks most networks and cookies are the only reliable way through (see docs/operations.md)."
           Type="Path" Display="advanced" Required="false" Mask="false"></Config>
 
   <Config Name="PUID" Target="VIBARR_PUID" Default="99"

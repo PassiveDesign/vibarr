@@ -16,6 +16,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a second bot check still fails the job as `bot_check`.
 - Documented in `docs/operations.md` (§2), `docs/troubleshooting.md`, `docs/DECISIONS.md` (§25), the README
   configuration table, `.env.example` and the Unraid template.
+- Field note added after release testing: on a normal consumer connection the fallback is the exception, not the
+  rule — YouTube refused every video tested but one. Cookies should be treated as required; the README, the
+  operations guide and the Unraid template now say so.
 
 ## [0.1.0] — 2026-12-10
 

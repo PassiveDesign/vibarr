@@ -33,9 +33,14 @@ in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-cl
 | Lidarr with artists that have track files | the artist and track list, plus the exact filenames inline naming reuses |
 | A Plex **music** library | where the videos should show up |
 | Free port `8484` | web UI + API |
+| A YouTube `cookies.txt` | **required in practice.** YouTube answers automated clients with a bot check from most consumer networks; exporting cookies from a signed-in browser is the only reliable way through. See [docs/operations.md §2](docs/operations.md) |
 
 ffmpeg and ffprobe are inside the image. You do not need Python, yt-dlp or a scheduled job — the worker and the
 schedulers run in the container.
+
+The `VIBARR_YTDLP_PLAYER_CLIENT=auto` fallback retries a bot-checked download once with YouTube's embedded player
+client, which occasionally works without credentials. Expect it to be the exception: on a live Unraid install it
+was refused for every video tested but one.
 
 ---
 
@@ -57,7 +62,7 @@ curl -fsS localhost:8484/api/health
 - /your/config:/config                 # database, archive, cookie copies, yt-dlp upgrades, logs
 - /your/music:/music                   # your music library
 - /your/musicvideos:/musicvideos       # music videos, staging, artwork
-- /your/cookies:/cookies:ro            # optional: cookies.txt for bot checks
+- /your/cookies:/cookies:ro            # usually required: cookies.txt for YouTube bot checks
 ```
 
 Two rules about those paths:

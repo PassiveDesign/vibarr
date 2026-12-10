@@ -30,6 +30,10 @@ the next start.
 YouTube answers automated clients with "confirm you're not a bot" from many networks. Vibarr classifies that as
 `bot_check` and handles it in two steps.
 
+**Treat cookies as required.** On a live Unraid install (2026-12-10) YouTube refused every video tested — the
+default client, the embedded fallback and five other player clients — with one exception out of six, and the
+exception did not repeat on a second run. The fallback below is worth having, but plan on exporting cookies.
+
 **1. Player-client fallback (on by default).** With `VIBARR_YTDLP_PLAYER_CLIENT=auto` the first attempt uses
 yt-dlp's normal client, exactly as before. If — and only if — the run classifies as `bot_check`, Vibarr retries
 that job **once** with `--extractor-args youtube:player_client=tv_embedded`, the embedded player client. On some
