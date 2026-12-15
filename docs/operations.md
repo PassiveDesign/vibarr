@@ -25,21 +25,36 @@ the next start.
 
 ---
 
-## 2. Cookies and bot checks
+## 2. PO tokens, cookies and bot checks
 
 YouTube answers automated clients with "confirm you're not a bot" from many networks. Vibarr classifies that as
-`bot_check` and handles it in two steps.
+`bot_check` and handles it in three steps.
 
 **Treat cookies as required.** On a live Unraid install (2026-12-10) YouTube refused every video tested — the
 default client, the embedded fallback and five other player clients — with one exception out of six, and the
 exception did not repeat on a second run. The fallback below is worth having, but plan on exporting cookies.
 
-**1. Player-client fallback (on by default).** With `VIBARR_YTDLP_PLAYER_CLIENT=auto` the first attempt uses
+**1. PO tokens through an optional external bgutil provider.** Vibarr's image bundles Deno 2.9.8 and the GPL-3.0
+yt-dlp plugin `bgutil-ytdlp-pot-provider` 2.0.2 (bbilly1 fork commit `9b8f5e8`, the source that provides the
+`disable` flag; see `THIRD_PARTY_NOTICES.md`). Vibarr does not generate PO tokens itself; it talks to an external
+bgutil HTTP provider (the same sidecar TubeArchivist uses, default port 4416). Run one on your LAN (keep it on
+loopback/LAN — it is unauthenticated), then set `VIBARR_POT_PROVIDER_URL=http://<provider-host>:4416`. When set,
+every yt-dlp invocation — the first attempt and the `tv_embedded` bot-check retry — carries
+`--extractor-args youtubepot-bgutilhttp:base_url=<url>`; the plugin mints tokens through `GET /ping` and
+`POST /get_pot` and logs `Generating a <context> PO Token for <client> client via bgutil HTTP server`. When the
+variable is empty, Vibarr passes `--extractor-args youtubepot-bgutilhttp:disable=true`, so the plugin is listed
+`bgutil:http-2.0.2 (external, unavailable)` and never probes `127.0.0.1:4416`. No token is ever logged or stored
+by Vibarr. Health check: `curl -sS http://<provider-host>:4416/ping` → `{"server_uptime":…,"version":"2.0.2"}`.
+
+**2. Player-client fallback (on by default).** With `VIBARR_YTDLP_PLAYER_CLIENT=auto` the first attempt uses
 yt-dlp's normal client, exactly as before. If — and only if — the run classifies as `bot_check`, Vibarr retries
 that job **once** with `--extractor-args youtube:player_client=tv_embedded`, the embedded player client. On some
 egresses it answers with no credentials at all and still offers H.264 (`avc1`) up to 1080p plus AAC (`mp4a`), so
 the format ladder does not change. It is one retry per job, not a loop: a second bot check ends the job as
-`bot_check`, and the video's failure lands on `/metrics` and in the notification.
+`bot_check`, and the video's failure lands on `/metrics` and in the notification. On `yt-dlp==2026.12.06` the
+`tv_embedded` client name was removed upstream, so yt-dlp logs `Skipping unsupported client "tv_embedded"` and
+uses its own default clients; the flag is kept so the pinned behaviour remains explicit and a future/re-pinned
+yt-dlp can still honour it.
 
 To pin a client instead, set the variable to any yt-dlp `player_client` name (lowercase; a comma-separated list is
 accepted, e.g. `default,tv_embedded`):
@@ -51,7 +66,7 @@ VIBARR_YTDLP_PLAYER_CLIENT=tv_embedded     # always use this client; no automati
 A pinned client replaces the first attempt and turns the fallback off, so a wrong pin fails visibly with
 `bot_check` instead of being papered over.
 
-**2. Cookies, when the fallback is not enough.**
+**3. Cookies, when the fallback is not enough.**
 
 1. Export cookies for `youtube.com` in Netscape format (`cookies.txt`) from a browser you use normally.
 2. Mount it read-only: `-v /your/cookies:/cookies:ro` and set `VIBARR_COOKIES_FILE=/cookies/cookies.txt`.
@@ -75,7 +90,7 @@ repository, out of screenshots and out of the notification payloads (Vibarr neve
 | `members_only` | channel members only | cannot be fetched without a membership cookie; leave it failed |
 | `removed` | the video is gone or private | permanently unrecoverable; reject the video in the UI |
 | `age_gated` | sign-in required to watch | cookies from a signed-in session usually fix it |
-| `bot_check` | automated client challenge | see §2: `auto` retries once with the embedded client; never retried by the job policy |
+| `bot_check` | automated client challenge | see §2: set `VIBARR_POT_PROVIDER_URL` to a PO token provider, cookies, or the embedded client; never retried by the job policy |
 | `no_stream` | no H.264/AAC stream the selector accepts | the file is not transcoded by design (a non-goal); the video is reported, not faked |
 
 Each class has its own counter on `/metrics` (`vibarr_download_failures_total{error_class=...}`) so a rising

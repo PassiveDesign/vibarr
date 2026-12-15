@@ -133,3 +133,22 @@ def test_docs_and_changelog_ship() -> None:
         assert (ROOT / name).is_file(), name
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [0.1.0]" in changelog
+
+
+def test_template_declares_the_pot_provider_url_field() -> None:
+    configs = {config.get("Target"): config for config in _template().findall("Config")}
+    field = configs["VIBARR_POT_PROVIDER_URL"]
+    assert field.get("Default") == ""
+    assert field.get("Required") == "false"
+    assert field.get("Type") == "Variable"
+
+
+def test_third_party_notice_covers_the_po_token_plugin() -> None:
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for needle in (
+        "bgutil-ytdlp-pot-provider",
+        "GPL-3.0",
+        "9b8f5e8d9a1eb936134eb995d6702716b895e1e4",
+        "Deno",
+    ):
+        assert needle in text

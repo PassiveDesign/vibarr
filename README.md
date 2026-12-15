@@ -19,8 +19,10 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.1.1**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.2.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
+[`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
+HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2.
 
 ---
@@ -34,6 +36,7 @@ in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-cl
 | A Plex **music** library | where the videos should show up |
 | Free port `8484` | web UI + API |
 | A YouTube `cookies.txt` | **required in practice.** YouTube answers automated clients with a bot check from most consumer networks; exporting cookies from a signed-in browser is the only reliable way through. See [docs/operations.md §2](docs/operations.md) |
+| A bgutil PO-token HTTP provider (optional) | if you run one (e.g. a TubeArchivist-style sidecar on port 4416), point `VIBARR_POT_PROVIDER_URL` at it; without one Vibarr behaves as before and the bundled plugin is disabled |
 
 ffmpeg and ffprobe are inside the image. You do not need Python, yt-dlp or a scheduled job — the worker and the
 schedulers run in the container.
@@ -41,6 +44,12 @@ schedulers run in the container.
 The `VIBARR_YTDLP_PLAYER_CLIENT=auto` fallback retries a bot-checked download once with YouTube's embedded player
 client, which occasionally works without credentials. Expect it to be the exception: on a live Unraid install it
 was refused for every video tested but one.
+
+Vibarr's image now bundles Deno 2.9.8 and the `bgutil-ytdlp-pot-provider` 2.0.2 plugin (GPL-3.0, an external
+dependency — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). Set `VIBARR_POT_PROVIDER_URL` to an external
+bgutil HTTP provider and every download attempt (including the `tv_embedded` bot-check retry) asks that provider
+for PO tokens. Left empty, Vibarr passes `youtubepot-bgutilhttp:disable=true`, so the plugin never probes
+`127.0.0.1:4416`. Cookies remain the documented fallback; see [`docs/operations.md` §2](docs/operations.md).
 
 ---
 
@@ -136,6 +145,7 @@ with a message naming every offending variable.
 | `VIBARR_COOKIES_FILE` | `""` | read-only cookie jar; copied writable per job, never logged |
 | `VIBARR_YTDLP_BIN` | `yt-dlp` | `<config>/tools/bin/yt-dlp` wins when present |
 | `VIBARR_YTDLP_PLAYER_CLIENT` | `auto` | `auto` = normal client, then one retry with `tv_embedded` on a bot check; an explicit player_client name pins it |
+| `VIBARR_POT_PROVIDER_URL` | `""` | optional external bgutil HTTP PO-token provider base URL (`http`/`https`); empty = bundled plugin disabled; when set every attempt carries `youtubepot-bgutilhttp:base_url=<url>` |
 | `VIBARR_DRAIN_TIMEOUT_S` | `300` | SIGTERM grace period for in-flight downloads |
 
 ### Discovery and scoring

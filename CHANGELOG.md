@@ -3,6 +3,31 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] — 2026-12-15
+
+### Added
+
+- Optional PO-token support through an external bgutil HTTP provider: new `VIBARR_POT_PROVIDER_URL` (default
+  empty, validated `http(s)` URL). When set, every yt-dlp invocation — the first attempt and the `tv_embedded`
+  bot-check retry — carries `--extractor-args youtubepot-bgutilhttp:base_url=<url>`, alongside the existing
+  `youtube:player_client=…` flag. When empty, `youtubepot-bgutilhttp:disable=true` is passed so the bundled plugin
+  never probes `127.0.0.1:4416`.
+- The image now bundles a pinned JS runtime (Deno 2.9.8 at `/usr/local/bin/deno`, from
+  `denoland/deno:bin-2.9.8`) and the pinned GPL-3.0 `bgutil-ytdlp-pot-provider` 2.0.2 yt-dlp plugin (bbilly1
+  fork commit `9b8f5e8`, the source that provides the `disable` option), installed as an external dependency in
+  `/opt/venv` only. See `THIRD_PARTY_NOTICES.md`; the Vibarr source remains MIT.
+- `HOME=/tmp` and `DENO_DIR=/tmp/deno` in the runtime image so the dropped uid can write Deno's cache under a
+  read-only rootfs. Docs: README configuration table and bot-check notes, `.env.example`, `docs/operations.md`
+  §2, `docs/DECISIONS.md` §39, `docs/troubleshooting.md`, Unraid template `VIBARR_POT_PROVIDER_URL` field.
+- Bot-check help text now names `VIBARR_POT_PROVIDER_URL` first.
+
+### Notes
+
+- `yt-dlp-ejs` is not bundled; the JS runtime is detected by yt-dlp (`JS runtimes: deno-2.9.8`) and the bgutil
+  HTTP PO-token flow does not use EJS.
+- On `yt-dlp==2026.12.06` the `tv_embedded` client name was removed upstream (yt-dlp logs `Skipping unsupported
+  client "tv_embedded"` and uses its defaults); the fallback flag is kept for behavioural stability.
+
 ## [0.1.1] — 2026-12-10
 
 ### Fixed
@@ -82,5 +107,6 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.2.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.2.0
 [0.1.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.0
 [0.1.1]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.1

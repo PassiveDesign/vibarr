@@ -188,3 +188,25 @@ were open, what was decided, and what it costs. The three decisions the brief se
 38. **The GHCR package is public, and that is a one-time operator action.** Publishing works with the workflow's
     `GITHUB_TOKEN`, but flipping a package's visibility is not something that token can do (it needs the UI or a
     classic PAT).
+
+---
+
+## PO tokens
+
+39. **PO tokens come from an external bgutil HTTP provider, never from Vibarr.** `VIBARR_POT_PROVIDER_URL`
+    (default empty) is validated like every other URL setting and, when set, every yt-dlp invocation — first
+    attempt and the `tv_embedded` bot-check retry — carries `--extractor-args
+    youtubepot-bgutilhttp:base_url=<url>` alongside the optional `youtube:player_client=…` flag (yt-dlp accepts
+    one `--extractor-args` per extractor namespace). When empty, Vibarr passes
+    `youtubepot-bgutilhttp:disable=true` so the bundled plugin never probes `127.0.0.1:4416`. The image bundles
+    `bgutil-ytdlp-pot-provider` 2.0.2 from the bbilly1 fork commit `9b8f5e8` rather than upstream PyPI 2.0.2,
+    because upstream 2.0.2 has no `disable` option (research findings §0.1/§1.3) and would silently default to
+    the loopback provider. The plugin is GPL-3.0 and installed as an external dependency into `/opt/venv` only:
+    nothing is copied into or linked into the MIT tree (`THIRD_PARTY_NOTICES.md`). Deno 2.9.8 is copied from
+    the official `denoland/deno:bin-2.9.8` image to `/usr/local/bin/deno`; `HOME=/tmp` and `DENO_DIR=/tmp/deno`
+    give the dropped uid a writable cache. `yt-dlp-ejs` is not bundled (it lives in yt-dlp's `default` extra);
+    the JS runtime is listed by yt-dlp and the PO-token flow does not depend on EJS — recorded as a known
+    limitation. The `tv_embedded` fallback is preserved as behaviour even though yt-dlp 2026.12.06 removed that
+    client. Image size note per A9: local `docker image inspect` could not be run in the coder environment
+    (docker commands are denied there); the post-Deno size is enforced by the CI image-size budget and the CI
+    build result is recorded in the release handoff.
