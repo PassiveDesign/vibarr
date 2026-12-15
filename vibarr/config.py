@@ -105,6 +105,8 @@ class Settings(BaseModel):
     skip_artists_without_tracks: bool = True
     ytdlp_bin: str = "yt-dlp"
     ytdlp_player_client: str = AUTO_PLAYER_CLIENT
+    #: Optional external bgutil HTTP PO-token provider base URL; empty disables the bundled plugin.
+    pot_provider_url: str = ""
     duration_tolerance_s: int = 25
 
     # Scoring
@@ -466,6 +468,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         parsed_client = _parse_player_client(errors, raw_value)
         if parsed_client is not None:
             values["ytdlp_player_client"] = parsed_client
+
+    raw_value = read("pot_provider_url")
+    if raw_value is not None:
+        parsed_pot = _parse_url(errors, "pot_provider_url", raw_value)
+        if parsed_pot is not None:
+            values["pot_provider_url"] = parsed_pot.rstrip("/")
 
     if errors:
         raise SettingsError("invalid configuration:\n  " + "\n  ".join(errors))

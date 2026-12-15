@@ -115,6 +115,44 @@ def test_invalid_player_client_is_rejected(value: str) -> None:
     assert "VIBARR_YTDLP_PLAYER_CLIENT" in str(excinfo.value)
 
 
+def test_pot_provider_url_defaults_to_empty() -> None:
+    assert load_settings({}).pot_provider_url == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("http://pot.example.test:4416", "http://pot.example.test:4416"),
+        ("https://pot.example.test:4416/", "https://pot.example.test:4416"),
+        ("https://pot.example.test/", "https://pot.example.test"),
+    ],
+)
+def test_pot_provider_url_accepts_http_and_https_and_strips_a_trailing_slash(
+    raw: str, expected: str
+) -> None:
+    assert load_settings({"VIBARR_POT_PROVIDER_URL": raw}).pot_provider_url == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["pot.example.test:4416", "ftp://pot.example.test:4416", "http://", "not a url"],
+)
+def test_invalid_pot_provider_url_is_rejected(value: str) -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_POT_PROVIDER_URL": value})
+    assert "VIBARR_POT_PROVIDER_URL: must be an http(s) URL" in str(excinfo.value)
+
+
+def test_pot_provider_url_error_appears_with_the_other_invalid_variables() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings(
+            {"VIBARR_POT_PROVIDER_URL": "pot.example.test:4416", "VIBARR_CONCURRENCY": "0"}
+        )
+    message = str(excinfo.value)
+    assert "VIBARR_POT_PROVIDER_URL: must be an http(s) URL" in message
+    assert "VIBARR_CONCURRENCY:" in message
+
+
 def test_derived_values(settings: object) -> None:
     from vibarr.config import Settings
 
