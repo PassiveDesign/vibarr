@@ -67,6 +67,8 @@ def test_download_argv_matches_the_plan_exactly(
         str(settings.archive_path),
         "--output",
         str(staging / f"{VIDEO_ID}.%(ext)s"),
+        "--extractor-args",
+        "youtubepot-bgutilhttp:disable=true",
         f"https://www.youtube.com/watch?v={VIDEO_ID}",
     )
     assert "--cookies" not in argv, "no cookies file configured means no --cookies flag"
@@ -298,13 +300,14 @@ def test_bot_check_is_not_retried_by_the_job_policy_and_names_the_way_out(
 # --- player-client policy (VIBARR_YTDLP_PLAYER_CLIENT) -----------------------------
 
 
-def test_auto_player_client_keeps_the_argv_free_of_extractor_args(
+def test_auto_player_client_adds_only_the_pot_extractor_arg(
     library: tuple[Settings, sqlite3.Connection],
 ) -> None:
     settings, _ = library
     assert settings.ytdlp_player_client == "auto"
     argv = download.build_download_argv(settings, VIDEO_ID)
-    assert "--extractor-args" not in argv
+    values = [argv[i + 1] for i, item in enumerate(argv) if item == "--extractor-args"]
+    assert values == ["youtubepot-bgutilhttp:disable=true"]
 
 
 def test_explicit_player_client_is_passed_to_extractor_args(tmp_path: Path) -> None:
@@ -312,7 +315,50 @@ def test_explicit_player_client_is_passed_to_extractor_args(tmp_path: Path) -> N
     argv = download.build_download_argv(settings, VIDEO_ID)
     index = argv.index("--extractor-args")
     assert argv[index + 1] == "youtube:player_client=tv_embedded"
+    values = [argv[i + 1] for i, item in enumerate(argv) if item == "--extractor-args"]
+    assert values == ["youtube:player_client=tv_embedded", "youtubepot-bgutilhttp:disable=true"]
     assert argv[-1] == f"https://www.youtube.com/watch?v={VIDEO_ID}"
+
+
+def test_pot_provider_url_is_passed_as_base_url(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_POT_PROVIDER_URL="http://pot.example.test:4416")
+    argv = download.build_download_argv(settings, VIDEO_ID)
+    values = [argv[i + 1] for i, item in enumerate(argv) if item == "--extractor-args"]
+    assert values == ["youtubepot-bgutilhttp:base_url=http://pot.example.test:4416"]
+    assert argv.count("--extractor-args") == 1
+    assert argv[-1] == f"https://www.youtube.com/watch?v={VIDEO_ID}"
+
+
+def test_unset_pot_provider_disables_the_bundled_plugin(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, _ = library
+    argv = download.build_download_argv(settings, VIDEO_ID)
+    assert "youtubepot-bgutilhttp:disable=true" in argv
+    assert not any("youtubepot-bgutilhttp:base_url" in item for item in argv)
+
+
+def test_explicit_player_client_and_pot_provider_share_the_extractor_args_flag(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(
+        tmp_path,
+        VIBARR_YTDLP_PLAYER_CLIENT="tv_embedded",
+        VIBARR_POT_PROVIDER_URL="http://pot.example.test:4416",
+    )
+    argv = download.build_download_argv(settings, VIDEO_ID)
+    values = [argv[i + 1] for i, item in enumerate(argv) if item == "--extractor-args"]
+    assert values == [
+        "youtube:player_client=tv_embedded",
+        "youtubepot-bgutilhttp:base_url=http://pot.example.test:4416",
+    ]
+    assert argv.count("--extractor-args") == 2
+    assert argv[-1] == f"https://www.youtube.com/watch?v={VIDEO_ID}"
+
+
+def test_bot_check_help_mentions_the_po_token_provider() -> None:
+    assert "VIBARR_POT_PROVIDER_URL" in download.BOT_CHECK_HELP
+    assert "VIBARR_" in download.BOT_CHECK_HELP
 
 
 def test_auto_retries_once_with_the_fallback_client_after_a_bot_check(
@@ -339,9 +385,50 @@ def test_auto_retries_once_with_the_fallback_client_after_a_bot_check(
 
     assert outcome.outcome == "new"
     assert len(downloads) == 2
-    assert "--extractor-args" not in downloads[0]
-    index = downloads[1].index("--extractor-args")
-    assert downloads[1][index + 1] == "youtube:player_client=tv_embedded"
+    assert "youtubepot-bgutilhttp:disable=true" in downloads[0]
+    assert "youtube:player_client=tv_embedded" not in downloads[0]
+    values = [
+        downloads[1][i + 1] for i, item in enumerate(downloads[1]) if item == "--extractor-args"
+    ]
+    assert values == ["youtube:player_client=tv_embedded", "youtubepot-bgutilhttp:disable=true"]
+
+
+def test_pot_base_url_is_kept_on_the_bot_check_fallback_attempt(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_POT_PROVIDER_URL="http://pot.example.test:4416")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    downloads: list[tuple[str, ...]] = []
+
+    def runner(argv: Sequence[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" in argv:
+            return ProcessOutcome(returncode=0, stdout="2026.12.06", stderr="")
+        downloads.append(tuple(argv))
+        if len(downloads) == 1:
+            return ProcessOutcome(
+                returncode=1,
+                stdout="",
+                stderr="ERROR: [youtube] aaaaaaaaaa1: Sign in to confirm you're not a bot. "
+                "Use --cookies-from-browser or --cookies",
+            )
+        return default_runner(argv, timeout_s)
+
+    adapter = YtDlpAdapter(settings, runner=runner)
+    outcome = download.download_video(settings, conn, VIDEO_ID, adapter=adapter)
+
+    assert outcome.outcome == "new"
+    assert len(downloads) == 2
+    first = [
+        downloads[0][i + 1] for i, item in enumerate(downloads[0]) if item == "--extractor-args"
+    ]
+    assert first == ["youtubepot-bgutilhttp:base_url=http://pot.example.test:4416"]
+    second = [
+        downloads[1][i + 1] for i, item in enumerate(downloads[1]) if item == "--extractor-args"
+    ]
+    assert second == [
+        "youtube:player_client=tv_embedded",
+        "youtubepot-bgutilhttp:base_url=http://pot.example.test:4416",
+    ]
+    conn.close()
 
 
 def test_a_pinned_player_client_is_never_overridden(

@@ -96,6 +96,10 @@ POSTPROCESSOR_ARGS: Final[str] = "Merger+ffmpeg_o:-movflags +faststart"
 #: and is never overridden by a fallback.
 FALLBACK_PLAYER_CLIENT: Final[str] = "tv_embedded"
 EXTRACTOR_ARGS_FLAG: Final[str] = "--extractor-args"
+#: bgutil HTTP PO-token provider namespace registered by the bundled yt-dlp plugin.  Every
+#: invocation carries exactly one of ``base_url=<url>`` (operator configured) or
+#: ``disable=true`` (off), so the plugin never probes 127.0.0.1:4416 on its own default.
+POT_EXTRACTOR_KEY: Final[str] = "youtubepot-bgutilhttp"
 
 #: Failure classification patterns, matched against the tail of a failed run (plan §M3.3).
 FAILURE_PATTERNS: Final[tuple[tuple[FailureClass, re.Pattern[str]], ...]] = (
@@ -154,9 +158,10 @@ FAILURE_PATTERNS: Final[tuple[tuple[FailureClass, re.Pattern[str]], ...]] = (
 #: Presented to the operator when a download still answers with a bot check after the fallback
 #: client was tried (or when an explicit client was pinned).  Never names a path.
 BOT_CHECK_HELP: Final[str] = (
-    "YouTube answered with a bot check: mount a valid cookies.txt (read-only) and set "
-    "VIBARR_COOKIES_FILE, or set VIBARR_YTDLP_PLAYER_CLIENT to a player client that answers "
-    "from this network, then retry the job"
+    "YouTube answered with a bot check: set VIBARR_POT_PROVIDER_URL to a bgutil PO-token "
+    "provider, mount a valid cookies.txt (read-only) and set VIBARR_COOKIES_FILE, or set "
+    "VIBARR_YTDLP_PLAYER_CLIENT to a player client that answers from this network, then retry "
+    "the job"
 )
 
 ARCHIVE_SKIP_MARKER: Final[str] = "has already been recorded in the archive"
@@ -300,6 +305,13 @@ def archive_contains(archive_path: Path, video_id: str) -> bool:
         return False
 
 
+def pot_provider_extractor_arg(settings: Settings) -> str:
+    """The ``youtubepot-bgutilhttp`` extractor arg for one yt-dlp invocation."""
+    if settings.pot_provider_url:
+        return f"{POT_EXTRACTOR_KEY}:base_url={settings.pot_provider_url}"
+    return f"{POT_EXTRACTOR_KEY}:disable=true"
+
+
 def build_download_argv(
     settings: Settings,
     video_id: str,
@@ -311,8 +323,11 @@ def build_download_argv(
 
     The ``player_client`` comes from ``VIBARR_YTDLP_PLAYER_CLIENT`` unless one is passed
     explicitly (the bot-check fallback passes :data:`FALLBACK_PLAYER_CLIENT`).  ``auto``
-    means "leave the client to yt-dlp", so it never adds a flag — the default argv stays
-    byte-for-byte the M3 argument list.
+    means "leave the client to yt-dlp", so it never adds a ``youtube:player_client`` flag.
+    The PO-token arg is always present: ``youtubepot-bgutilhttp:base_url=<url>`` when
+    ``VIBARR_POT_PROVIDER_URL`` is set, ``youtubepot-bgutilhttp:disable=true`` when unset, so
+    the bundled plugin never probes its loopback default.  The bot-check fallback inherits it
+    because ``_run_download()`` re-calls this function.
     """
     binary = settings.ytdlp_resolved or Path(settings.ytdlp_bin)
     staging = settings.staging_dir / video_id
@@ -341,6 +356,7 @@ def build_download_argv(
     ]
     if client != AUTO_PLAYER_CLIENT:
         argv.extend([EXTRACTOR_ARGS_FLAG, f"youtube:player_client={client}"])
+    argv.extend([EXTRACTOR_ARGS_FLAG, pot_provider_extractor_arg(settings)])
     if cookies is not None:
         argv.extend(["--cookies", str(cookies)])
     argv.append(f"https://www.youtube.com/watch?v={video_id}")
