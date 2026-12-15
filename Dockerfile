@@ -6,14 +6,24 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /build
+# git is needed only to fetch the pinned GPL-3.0 yt-dlp plugin from its pinned commit.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml README.md LICENSE ./
 COPY vibarr ./vibarr
-# Pinned runtime stack plus the pinned yt-dlp binary, into a self-contained venv.
+# Pinned runtime stack, pinned yt-dlp, and the pinned bgutil PO-token plugin.  The plugin is
+# GPL-3.0 and image-only (see THIRD_PARTY_NOTICES.md and docs/DECISIONS.md §39); the bbilly1
+# fork commit is the 2.0.2 source that adds the `disable` extractor arg upstream lacks.
 RUN python -m venv /opt/venv \
- && /opt/venv/bin/pip install --no-cache-dir . yt-dlp==2026.12.06
+ && /opt/venv/bin/pip install --no-cache-dir . yt-dlp==2026.12.06 \
+      "bgutil-ytdlp-pot-provider @ git+https://github.com/bbilly1/bgutil-ytdlp-pot-provider@9b8f5e8d9a1eb936134eb995d6702716b895e1e4#subdirectory=plugin"
 
 # ---- Static ffmpeg / ffprobe ------------------------------------------------
 FROM mwader/static-ffmpeg:9.1 AS ffmpeg
+
+# ---- Deno (JS runtime found by yt-dlp) --------------------------------------
+FROM denoland/deno:bin-2.9.8 AS deno
 
 # ---- Runtime ----------------------------------------------------------------
 FROM python:3.12-slim
@@ -21,10 +31,14 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     VIBARR_PORT=8484 \
-    VIBARR_DB_PATH=/config/vibarr.db
+    VIBARR_DB_PATH=/config/vibarr.db \
+    HOME=/tmp \
+    DENO_DIR=/tmp/deno
 
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
+COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=deps /opt/venv /opt/venv
+COPY THIRD_PARTY_NOTICES.md /usr/share/vibarr/THIRD_PARTY_NOTICES.md
 
 RUN mkdir -p /config /music /musicvideos
 
