@@ -653,9 +653,10 @@ def test_rate_limit_stops_the_sweep(tmp_path: Path) -> None:
     settings = m3_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="1")
     conn = connect(settings)
     seed_library(conn, settings)
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
         "UPDATE video SET downloaded_at = ? WHERE video_id = ?",
-        (NOW, VIDEO_ID),
+        (recent, VIDEO_ID),
     )
     conn.commit()
     assert download.rate_limit_reached(settings, conn) is True
