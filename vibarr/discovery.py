@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 from vibarr import scoring
 from vibarr.adapters.base import AdapterError, as_int
@@ -56,6 +56,13 @@ SOURCE_ORDER: tuple[CandidateSource, ...] = ("ytmusic_omv", "imvdb", "channel_en
 
 #: Cap on search queries per artist (plan §M2.2: ≤ 3 queries).
 MAX_SEARCH_QUERIES = 3
+
+#: Video statuses a re-discovery must never overwrite: the row already holds a download outcome
+#: (or, from v0.4.0, a terminal failure / an operator's ignore).  The candidate row is still
+#: written; only the video row's status and decision are left alone.
+PRESERVED_STATUSES: Final[frozenset[str]] = frozenset(
+    {"queued", "downloading", "downloaded", "unlinked"}
+)
 
 #: Results taken per search query.
 SEARCH_RESULT_LIMIT = 5
@@ -671,7 +678,12 @@ def _persist(
     track: TrackCandidate | None,
     result: ScoreResult,
 ) -> str:
-    """Store the candidate + video rows; return ``inserted``/``updated``/``preserved``."""
+    """Store the candidate + video rows; return ``inserted``/``updated``/``preserved``.
+
+    The candidate row is always written/updated.  A video row whose status is in
+    ``PRESERVED_STATUSES`` keeps its status and decision — the candidate refresh never
+    resets a placed (or, later, failed/ignored) video back to ``discovered``.
+    """
     now = _now()
     signals_json = json.dumps(dict(result.signals), ensure_ascii=False)
     status = result.decision
@@ -760,11 +772,7 @@ def _persist(
     video_existing = conn.execute(
         "SELECT status FROM video WHERE video_id = ?", (candidate.video_id,)
     ).fetchone()
-    if video_existing is not None and str(video_existing["status"]) in {
-        "queued",
-        "downloading",
-        "downloaded",
-    }:
+    if video_existing is not None and str(video_existing["status"]) in PRESERVED_STATUSES:
         return outcome
     if video_existing is None:
         conn.execute(

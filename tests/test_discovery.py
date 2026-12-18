@@ -340,6 +340,30 @@ def test_re_running_preserves_a_user_decision(
     assert str(videos(conn)["aaaaaaaaaa1"]["decision"]) == "approved"
 
 
+def test_rediscovers_preserves_an_unlinked_video(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    conn.execute(
+        "UPDATE video SET status = 'unlinked', decision = 'auto', path = '/musicvideos/a.mp4' "
+        "WHERE video_id = 'aaaaaaaaaa1'"
+    )
+    conn.execute("UPDATE candidate SET score = 1 WHERE video_id = 'aaaaaaaaaa1'")
+    conn.commit()
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    video = videos(conn)["aaaaaaaaaa1"]
+    assert str(video["status"]) == "unlinked"
+    assert str(video["decision"]) == "auto"
+    assert str(video["path"]) == "/musicvideos/a.mp4"
+    # the candidate row is still refreshed by the re-scan
+    assert int(candidates(conn)["aaaaaaaaaa1"]["score"]) == 95
+
+
 def test_eligible_artist_ids_require_tracks_and_a_non_topic_channel(
     seeded: tuple[sqlite3.Connection, Settings],
 ) -> None:
