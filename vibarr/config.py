@@ -23,6 +23,9 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 ArtistSource = Literal["lidarr", "plex", "both"]
 OutputMode = Literal["inline", "global", "symlink"]
 PlexRefreshMode = Literal["auto", "never"]
+#: NFO sidecar profile: ``kodi`` (Kodi ``<musicvideo>`` NFO, the default) or ``plex``
+#: (Kodi ``<movie>`` NFO + Plex local-artwork names for files under the music-videos share).
+NfoProfile = Literal["kodi", "plex"]
 
 #: ``VIBARR_YTDLP_PLAYER_CLIENT`` sentinel: the plain argv first, the fallback client on a bot
 #: check.  Every other accepted value is passed straight to yt-dlp's ``--extractor-args``.
@@ -85,6 +88,8 @@ class Settings(BaseModel):
     plex_url: str = ""
     plex_token: str = ""
     plex_section_id: int = 0
+    #: Optional Music Videos (movie-type) section to refresh after a batch; 0 = off.
+    plex_video_section_id: int = 0
     plex_refresh: PlexRefreshMode = "auto"
 
     # Storage and placement
@@ -92,6 +97,7 @@ class Settings(BaseModel):
     musicvideos_dir: Path = Path("/musicvideos")
     output_mode: OutputMode = "inline"
     write_nfo: bool = True
+    nfo_profile: NfoProfile = "kodi"
     cookies_file: Path | None = None
 
     # Download behaviour
@@ -321,6 +327,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         "puid": (0, None, "must be a non-negative integer"),
         "pgid": (0, None, "must be a non-negative integer"),
         "plex_section_id": (0, None, "must be a non-negative integer"),
+        "plex_video_section_id": (0, None, "must be a non-negative integer"),
         "drain_timeout_s": (0, None, "must be a non-negative integer"),
         "concurrency": (1, 4, "must be 1–4"),
         "max_downloads_per_hour": (1, None, "must be >= 1"),
@@ -397,6 +404,14 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         )
         if parsed_refresh is not None:
             values["plex_refresh"] = parsed_refresh
+
+    raw_value = read("nfo_profile")
+    if raw_value is not None:
+        parsed_profile = _parse_literal(
+            errors, "nfo_profile", raw_value, _literal_values(NfoProfile)
+        )
+        if parsed_profile is not None:
+            values["nfo_profile"] = parsed_profile
 
     raw_value = read("db_path")
     if raw_value is not None:

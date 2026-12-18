@@ -143,6 +143,18 @@ def test_template_declares_the_pot_provider_url_field() -> None:
     assert field.get("Type") == "Variable"
 
 
+def test_template_declares_the_nfo_profile_and_video_section_fields() -> None:
+    configs = {config.get("Target"): config for config in _template().findall("Config")}
+    profile = configs["VIBARR_NFO_PROFILE"]
+    assert profile.get("Default") == "kodi"
+    assert profile.get("Required") == "false"
+    assert profile.get("Type") == "Variable"
+    video_section = configs["VIBARR_PLEX_VIDEO_SECTION_ID"]
+    assert video_section.get("Default") == "0"
+    assert video_section.get("Required") == "false"
+    assert video_section.get("Type") == "Variable"
+
+
 def test_third_party_notice_covers_the_po_token_plugin() -> None:
     text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     for needle in (

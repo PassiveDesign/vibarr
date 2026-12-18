@@ -153,6 +153,42 @@ def test_pot_provider_url_error_appears_with_the_other_invalid_variables() -> No
     assert "VIBARR_CONCURRENCY:" in message
 
 
+def test_nfo_profile_defaults_to_kodi() -> None:
+    assert load_settings({}).nfo_profile == "kodi"
+
+
+def test_nfo_profile_accepts_kodi_and_plex() -> None:
+    assert load_settings({"VIBARR_NFO_PROFILE": "kodi"}).nfo_profile == "kodi"
+    assert load_settings({"VIBARR_NFO_PROFILE": "plex"}).nfo_profile == "plex"
+
+
+@pytest.mark.parametrize("value", ["Plex", "dvd", ""])
+def test_nfo_profile_rejects_other_values(value: str) -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_NFO_PROFILE": value})
+    assert "VIBARR_NFO_PROFILE: must be one of kodi, plex" in str(excinfo.value)
+
+
+def test_nfo_profile_error_is_collected_with_other_bad_variables() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_NFO_PROFILE": "dvd", "VIBARR_CONCURRENCY": "0"})
+    message = str(excinfo.value)
+    assert "VIBARR_NFO_PROFILE: must be one of kodi, plex, got 'dvd'" in message
+    assert "VIBARR_CONCURRENCY: must be 1–4" in message
+
+
+def test_plex_video_section_id_defaults_to_zero_and_parses_an_int() -> None:
+    assert load_settings({}).plex_video_section_id == 0
+    assert load_settings({"VIBARR_PLEX_VIDEO_SECTION_ID": "0"}).plex_video_section_id == 0
+    assert load_settings({"VIBARR_PLEX_VIDEO_SECTION_ID": "11"}).plex_video_section_id == 11
+
+
+def test_negative_plex_video_section_id_is_rejected() -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_PLEX_VIDEO_SECTION_ID": "-1"})
+    assert "VIBARR_PLEX_VIDEO_SECTION_ID: must be a non-negative integer" in str(excinfo.value)
+
+
 def test_derived_values(settings: object) -> None:
     from vibarr.config import Settings
 
