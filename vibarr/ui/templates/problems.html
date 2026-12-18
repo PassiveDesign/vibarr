@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Problems — Vibarr{% endblock %}
+{% block content %}
+<h1>Problems</h1>
+<div class="view-tabs">
+  <a href="/ui/problems?view=failed"{% if view == "failed" %} class="active"{% endif %}>Failed</a>
+  <a href="/ui/problems?view=ignored"{% if view == "ignored" %} class="active"{% endif %}>Ignored</a>
+</div>
+<form method="get" action="/ui/problems">
+  <input type="hidden" name="view" value="{{ view }}" />
+  <label>Artist
+    <select name="artist_id">
+      <option value="">All artists</option>
+      {% for a in artists %}
+      <option value="{{ a.id }}"{% if artist_id == a.id %} selected{% endif %}>{{ a.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Error class
+    <select name="error_class">
+      <option value="">All error classes</option>
+      {% for c in error_classes %}
+      <option value="{{ c }}"{% if error_class == c %} selected{% endif %}>{{ c }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+
+{% if videos %}
+<table class="videos">
+  <thead>
+    <tr>
+      {% if view == "failed" %}<th></th>{% endif %}
+      <th>title</th>
+      <th>artist / album</th>
+      {% if view == "failed" %}
+      <th>error</th>
+      <th>failed</th>
+      <th>count</th>
+      {% else %}
+      <th>error class</th>
+      <th>ignored</th>
+      {% endif %}
+      <th>actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for v in videos %}
+    <tr id="video-{{ v.video_id }}">
+      {% if view == "failed" %}
+      <td>
+        {% if v.thumb_url %}
+        <img class="thumb small" src="{{ v.thumb_url }}" alt="" loading="lazy" />
+        {% endif %}
+      </td>
+      {% endif %}
+      <td>
+        <a href="https://www.youtube.com/watch?v={{ v.video_id }}" rel="noreferrer" target="_blank">{{ v.song_title or v.title }}</a>
+      </td>
+      <td>
+        {{ v.artist }}
+        <div class="muted">{{ v.album or "—" }}</div>
+      </td>
+      {% if view == "failed" %}
+      <td>
+        <span class="status off">{{ v.error_class or "unknown" }}</span>
+        <div class="muted">{{ v.error_message or "" }}</div>
+      </td>
+      <td>{{ v.failed_at or "—" }}</td>
+      <td class="num">{{ v.failure_count }}</td>
+      {% else %}
+      <td><span class="status off">{{ v.error_class or "unknown" }}</span></td>
+      <td>{{ v.ignored_at or "—" }}</td>
+      {% endif %}
+      <td>
+        <div class="actions">
+          <form method="post" action="/ui/problems/{{ v.video_id }}/retry">
+            <input type="hidden" name="view" value="{{ view }}" />
+            <input type="hidden" name="artist_id" value="{{ artist_id or '' }}" />
+            <input type="hidden" name="error_class" value="{{ error_class }}" />
+            <button type="submit" class="small">Retry</button>
+          </form>
+          {% if view == "failed" %}
+          <form method="post" action="/ui/problems/{{ v.video_id }}/ignore">
+            <input type="hidden" name="view" value="{{ view }}" />
+            <input type="hidden" name="artist_id" value="{{ artist_id or '' }}" />
+            <input type="hidden" name="error_class" value="{{ error_class }}" />
+            <button type="submit" class="small">Ignore</button>
+          </form>
+          {% else %}
+          <form method="post" action="/ui/problems/{{ v.video_id }}/unignore">
+            <input type="hidden" name="view" value="{{ view }}" />
+            <input type="hidden" name="artist_id" value="{{ artist_id or '' }}" />
+            <input type="hidden" name="error_class" value="{{ error_class }}" />
+            <button type="submit" class="small">Unignore</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">{% if view == "failed" %}No failed downloads.{% else %}No ignored videos.{% endif %}</p>
+{% endif %}
+{% endblock %}

@@ -180,3 +180,8 @@ table.dryrun code { font-size: 0.78rem; word-break: break-all; }
 .library-artist a { color: var(--accent); text-decoration: none; font-size: 1rem; }
 .progress { height: 6px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; margin-top: 0.5rem; }
 .progress-bar { display: block; height: 100%; background: var(--ok); }
+
+/* M2: the Problems page (failed and ignored views) */
+.view-tabs { display: flex; gap: 1rem; margin: 0.75rem 0; }
+.view-tabs a { color: var(--accent); text-decoration: none; }
+.view-tabs a.active { color: var(--text); font-weight: 600; }

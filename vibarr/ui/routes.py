@@ -11,7 +11,7 @@ import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -177,6 +177,97 @@ def library_artist_page(request: Request, artist_id: int) -> HTMLResponse:
     )
 
 
+_PROBLEM_VIEWS: tuple[str, ...] = ("failed", "ignored")
+
+
+def _problems_url(view: str, artist_id: str, error_class: str) -> str:
+    """The `/ui/problems` URL for the current view + filters (form redirect target)."""
+    params: dict[str, str] = {"view": view if view in _PROBLEM_VIEWS else "failed"}
+    if artist_id:
+        params["artist_id"] = artist_id
+    if error_class:
+        params["error_class"] = error_class
+    return "/ui/problems?" + urlencode(params)
+
+
+@router.get("/problems", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def problems_page(
+    request: Request,
+    view: str = "failed",
+    artist_id: int | None = None,
+    error_class: str | None = None,
+) -> HTMLResponse:
+    """Failed downloads (default) and ignored videos, with per-row Retry/Ignore/Unignore forms."""
+    conn = get_db(request)
+    selected = view if view in _PROBLEM_VIEWS else "failed"
+    total, rows = routes_videos.select_videos(
+        conn, status_filter=selected, artist_id=artist_id, error_class=error_class, limit=500
+    )
+    artists = [
+        {"id": int(row["id"]), "name": str(row["name"])}
+        for row in conn.execute(
+            "SELECT id, name FROM artist ORDER BY name COLLATE NOCASE, id"
+        ).fetchall()
+    ]
+    classes = [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT error_class FROM video WHERE status = 'failed' "
+            "AND error_class IS NOT NULL ORDER BY error_class"
+        ).fetchall()
+    ]
+    return templates.TemplateResponse(
+        request=request,
+        name="problems.html",
+        context={
+            **base_context(request),
+            "view": selected,
+            "videos": [routes_videos.video_payload(row) for row in rows],
+            "total": total,
+            "artists": artists,
+            "error_classes": classes,
+            "artist_id": artist_id,
+            "error_class": error_class or "",
+        },
+    )
+
+
+@router.post("/problems/{video_id}/retry", dependencies=[Depends(require_ui_auth)])
+async def problems_retry_form(request: Request, video_id: str) -> RedirectResponse:
+    """Retry one failed/ignored video from the Problems page."""
+    view = await form_value(request, "view")
+    artist_id = await form_value(request, "artist_id")
+    error_class = await form_value(request, "error_class")
+    routes_videos.retry_video(get_db(request), video_id, actor="user")
+    return RedirectResponse(
+        url=_problems_url(view, artist_id, error_class), status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/problems/{video_id}/ignore", dependencies=[Depends(require_ui_auth)])
+async def problems_ignore_form(request: Request, video_id: str) -> RedirectResponse:
+    """Ignore one video from the Problems page."""
+    view = await form_value(request, "view")
+    artist_id = await form_value(request, "artist_id")
+    error_class = await form_value(request, "error_class")
+    routes_videos.ignore_video(get_db(request), video_id, actor="user")
+    return RedirectResponse(
+        url=_problems_url(view, artist_id, error_class), status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/problems/{video_id}/unignore", dependencies=[Depends(require_ui_auth)])
+async def problems_unignore_form(request: Request, video_id: str) -> RedirectResponse:
+    """Return one ignored video to the library."""
+    view = await form_value(request, "view")
+    artist_id = await form_value(request, "artist_id")
+    error_class = await form_value(request, "error_class")
+    routes_videos.unignore_video(get_db(request), video_id, actor="user")
+    return RedirectResponse(
+        url=_problems_url(view, artist_id, error_class), status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
 @router.get("/review", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
 def review_page(request: Request) -> HTMLResponse:
     """The pending review queue: score breakdown, thumbnail, approve/reject."""
@@ -265,7 +356,7 @@ def jobs_page(request: Request) -> HTMLResponse:
     artists = conn.execute(
         "SELECT a.id, a.name, COUNT(v.video_id) AS pending FROM artist a "
         "JOIN video v ON v.artist_id = a.id "
-        "WHERE v.status IN ('discovered', 'failed', 'queued') "
+        "WHERE v.status IN ('discovered', 'queued') "
         "AND v.decision IN ('auto', 'approved') "
         "GROUP BY a.id ORDER BY a.name"
     ).fetchall()
