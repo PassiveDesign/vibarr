@@ -154,7 +154,7 @@ never logged and never placed in a payload.
 ```
 vibarr_up
 vibarr_artists_total
-vibarr_videos_total{status="discovered|queued|downloading|downloaded|unlinked|failed|skipped|rejected"}
+vibarr_videos_total{status="discovered|queued|downloading|downloaded|unlinked|failed|skipped|rejected|ignored"}
 vibarr_candidates_total{status="pending|auto|approved|rejected"}
 vibarr_downloads_total
 vibarr_download_failures_total{error_class="bot_check|geo_blocked|members_only|removed|age_gated|no_stream|unknown"}

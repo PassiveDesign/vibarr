@@ -3,6 +3,29 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] — 2026-12-19
+
+### Added
+
+- Problems page `/ui/problems` (nav **Problems**): `?view=failed` (default) lists failed downloads with thumbnail, title,
+  artist/album, error-class badge, message, failed-at and failure count; `?view=ignored` lists ignored videos with their
+  previous error class and ignored-at. Filter by artist and error class; **Retry**, **Ignore**, **Unignore** per row
+  (forms redirect back preserving the view and filters). No bulk actions.
+- Video API actions `POST /api/videos/{video_id}/retry`, `/ignore`, `/unignore`; the video payload gains
+  `error_message`, `failed_at`, `failure_count`, `ignored_at`; `status=ignored` is accepted by `/api/videos` and
+  reported by `/api/stats` and `/metrics`.
+- Migration 0002: `video` is rebuilt so `status` may be `ignored` and the failure fields exist.
+
+### Changed
+
+- A failed download is **no longer retried automatically**: no sweep, check-now or re-discovery re-enqueues it — it waits
+  on the Problems page until you Retry or Ignore. A video's success clears its failure fields.
+- Re-discovery preserves `failed` and `ignored` video rows (in addition to `unlinked`).
+
+### Fixed
+
+- Cancelling a failed video's dead job no longer flips the video back to `discovered`.
+
 ## [0.3.0] — 2026-12-19
 
 ### Added
@@ -122,6 +145,7 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.4.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.4.0
 [0.3.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.3.0
 [0.2.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.2.0
 [0.1.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.0

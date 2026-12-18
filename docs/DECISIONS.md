@@ -223,3 +223,28 @@ were open, what was decided, and what it costs. The three decisions the brief se
     maps the statuses to `obtained | pending | failed | ignored`. **Re-discovery preserves `unlinked`** (and, from v0.4.0,
     `failed` and `ignored`): `discovery._persist` keeps those rows' status and decision — before v0.3.0 a re-scan reset an
     `unlinked` row to `discovered` and lost the fact that a file was already placed.
+
+---
+
+## Problems
+
+41. **Migration 0002 rebuilds `video` instead of bending `skipped`.** SQLite cannot edit a CHECK constraint, so the
+    table is rebuilt in one transaction: every existing column, constraint, default and row is carried across (`INSERT …
+    SELECT`), `status` gains `'ignored'`, and `error_message`, `failed_at`, `ignored_at`, `failure_count` are added. No
+    table references `video` by foreign key (asserted by a test), so the `DROP`/`RENAME` is safe; the three indexes are
+    recreated. Storing "ignored" in the unused `skipped` status was rejected: it would conflate an operator's intent with a
+    policy skip and make the ignore reversible only by guesswork. Forward-only — restoring a pre-0002 database means
+    restoring a backup, not running a down-migration (not provided).
+42. **`ignored` is an explicit status, not a flag.** A video is `ignored` only while the operator has ignored it;
+    **Ignore** cancels any *queued* download job first, keeps `error_class`/`error_message`/`failed_at` as history, and is
+    refused while `downloading` (cancel the job first) or once obtained. **Unignore** returns it to `discovered`;
+    **Retry** (from `failed` or `ignored`) queues a fresh download job at priority 1, clears every failure/ignore field and
+    approves a still-undecided video (and its pending candidate row). Both retry paths (video endpoint and queue job
+    retry) share `download.mark_retry_state`, and cancelling a dead job no longer flips a failed video back to `discovered`.
+    Re-discovery preserves `failed` and `ignored` alongside `unlinked`.
+43. **A failed download is terminal until a human acts.** `downloadable_videos` no longer selects `failed` (owner
+    decision 4A), so no sweep, `POST /api/queue/sweep`, nightly cron or re-discovery re-enqueues a failed video. The job
+    state machine is unchanged: a job that failed with a retryable error class may still use its own remaining attempts
+    before it is marked `dead`; once dead and the video `failed`, only an explicit Retry restarts it. `failure_count`
+    counts the failed attempts; a successful download clears `error_class`, `error_message`, `failed_at`, `ignored_at` and
+    resets `failure_count` to 0.

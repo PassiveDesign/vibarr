@@ -19,12 +19,12 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.3.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.4.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
-which lists every artist with its known music videos marked obtained or not.
+which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically.
 
 ---
 
@@ -236,11 +236,15 @@ download batch. You can trigger a pass by hand with **Settings → Refresh Plex 
    **/ui/review**, and rejects are logged with their signals.
 5. **Review.** Approve or reject in `/ui/review`; high-scoring picks show the whole score breakdown so a wrong
    call is visible before anything is downloaded.
-6. **Preview.** Open **/ui/dryrun**: every pending video with the exact filename and absolute path for
+6. **Fix problems.** Open **/ui/problems**: failed downloads are listed with their error class, message, failed-at
+   and failure count, and can be **Retried** or **Ignored**. Ignored videos are listed under
+   `/ui/problems?view=ignored` and returned with **Unignore**. A failed download is no longer retried by any
+   sweep — it waits for you on the Problems page.
+7. **Preview.** Open **/ui/dryrun**: every pending video with the exact filename and absolute path for
    `inline`, `global` and `symlink`. Nothing is written by this page — it is the safety check before a sweep.
-7. **Download.** `docker exec vibarr python -m vibarr.cli sweep` (or wait for `VIBARR_SWEEP_CRON`). The run
+8. **Download.** `docker exec vibarr python -m vibarr.cli sweep` (or wait for `VIBARR_SWEEP_CRON`). The run
    prints `N new, M changed`; running it again with nothing to do prints `0 new, 0 changed`.
-8. **Refresh Plex** — automatic after each batch when `VIBARR_PLEX_REFRESH=auto`.
+9. **Refresh Plex** — automatic after each batch when `VIBARR_PLEX_REFRESH=auto`.
 
 **Browse the library.** Open **/ui/library** for a read-only view: every artist with its "N of M obtained"
 counts, a progress bar and a failed badge, searchable by name. The artist page (`/ui/library/{id}`) lists that
@@ -267,15 +271,18 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `GET/POST /api/artists/{id}/channels` | list, add, override or approve channels |
 | `POST /api/artists/{id}/sync` | queue a track refresh for one artist |
 | `POST /api/artists/{id}/dry-run` | exact target path + filename for every pending video, every mode |
-| `GET /api/videos` | videos with `video_id`, `track_match`, `match_confidence`, status, score signals |
+| `GET /api/videos` | videos with `video_id`, `track_match`, `match_confidence`, status, score signals (`status=ignored` accepted) |
 | `POST /api/videos/{id}/approve` · `/reject` · `/relink` | review decisions and track linking |
+| `POST /api/videos/{id}/retry` | retry a failed/ignored video as a fresh download job |
+| `POST /api/videos/{id}/ignore` | ignore a video; stops future sweeps until unignored |
+| `POST /api/videos/{id}/unignore` | return an ignored video to `discovered` |
 | `GET /api/queue` · `POST …/pause` `…/resume` `…/{id}/retry` `…/{id}/cancel` | the download queue |
 | `POST /api/plex/refresh` | queue one Plex scan + refresh pass |
 | `GET /api/plex/status` | refresh configuration, debounce windows, recent failures |
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
 
-`/ui/*` serves the same data: `artists`, `library`, `review`, `videos`, `jobs`, `dryrun`, `settings`.
+`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`.
 
 ---
 
