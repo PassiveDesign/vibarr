@@ -150,19 +150,32 @@ def test_counts_cover_known_obtained_not_obtained_failed(conn: sqlite3.Connectio
     _seed_video(conn, "aaaaaaaaaa6", 1, status="downloaded", decision="rejected", path="/mv/c.mp4")
     conn.commit()
     counts = library.artist_library_counts(conn, 1)
-    assert counts.as_dict() == {"known": 5, "obtained": 3, "not_obtained": 2, "failed": 1}
+    assert counts.as_dict() == {
+        "known": 5,
+        "obtained": 3,
+        "not_obtained": 2,
+        "failed": 1,
+        "ignored": 0,
+    }
 
 
 def test_counts_are_zero_for_an_artist_with_no_videos(conn: sqlite3.Connection) -> None:
     _seed_artist(conn, 1)
     conn.commit()
     counts = library.artist_library_counts(conn, 1)
-    assert counts.as_dict() == {"known": 0, "obtained": 0, "not_obtained": 0, "failed": 0}
+    assert counts.as_dict() == {
+        "known": 0,
+        "obtained": 0,
+        "not_obtained": 0,
+        "failed": 0,
+        "ignored": 0,
+    }
     assert library.artist_library_counts(conn, 999).as_dict() == {
         "known": 0,
         "obtained": 0,
         "not_obtained": 0,
         "failed": 0,
+        "ignored": 0,
     }
 
 
@@ -178,12 +191,14 @@ def test_artist_counts_do_not_leak_between_artists(conn: sqlite3.Connection) -> 
         "obtained": 1,
         "not_obtained": 1,
         "failed": 0,
+        "ignored": 0,
     }
     assert library.artist_library_counts(conn, 2).as_dict() == {
         "known": 1,
         "obtained": 0,
         "not_obtained": 1,
         "failed": 1,
+        "ignored": 0,
     }
 
 
@@ -199,7 +214,13 @@ def test_library_artists_returns_every_artist_ordered_case_insensitively(
     assert set(artists[0]) == {"id", "name", "mbid", "enabled", "counts"}
     assert artists[0]["mbid"] == "00000000-0000-0000-0000-000000000001"
     assert artists[1]["enabled"] is False
-    assert artists[2]["counts"] == {"known": 0, "obtained": 0, "not_obtained": 0, "failed": 0}
+    assert artists[2]["counts"] == {
+        "known": 0,
+        "obtained": 0,
+        "not_obtained": 0,
+        "failed": 0,
+        "ignored": 0,
+    }
 
 
 def test_library_artists_q_is_a_case_insensitive_substring_filter(
@@ -284,3 +305,17 @@ def test_artist_entry_returns_none_for_an_unknown_artist(conn: sqlite3.Connectio
     conn.commit()
     entry = library.artist_entry(conn, 1)
     assert entry == {"id": 1, "name": "Artist One", "mbid": None, "enabled": True}
+
+
+def test_counts_include_ignored(conn: sqlite3.Connection) -> None:
+    _seed_artist(conn, 1)
+    _seed_video(conn, "aaaaaaaaaa1", 1, status="ignored", decision="auto")
+    conn.commit()
+    counts = library.artist_library_counts(conn, 1)
+    assert counts.as_dict() == {
+        "known": 1,
+        "obtained": 0,
+        "not_obtained": 1,
+        "failed": 0,
+        "ignored": 1,
+    }

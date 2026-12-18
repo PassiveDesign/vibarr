@@ -895,3 +895,149 @@ def test_imvdb_director_is_written_when_the_source_is_enabled(tmp_path: Path) ->
     nfo_text = outcome.path.with_suffix(".nfo").read_text(encoding="utf-8")
     assert "<director>Fixture Director</director>" in nfo_text
     conn.close()
+
+
+def test_record_failure_writes_message_failed_at_and_count(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    message = "bot check page " + "x" * 600
+    download.record_failure(conn, VIDEO_ID, "bot_check", message)
+    download.record_failure(conn, VIDEO_ID, "geo_blocked", message)
+    row = conn.execute(
+        "SELECT status, error_class, error_message, failed_at, failure_count FROM video "
+        "WHERE video_id = ?",
+        (VIDEO_ID,),
+    ).fetchone()
+    assert row is not None
+    assert row["status"] == "failed"
+    assert row["error_class"] == "geo_blocked"
+    assert row["error_message"] == message[:500]
+    assert len(str(row["error_message"])) == 500
+    assert str(row["failed_at"]).endswith("Z")
+    assert int(row["failure_count"]) == 2
+    failed_events = events(conn, "download_failed")
+    assert len(failed_events) == 2
+    assert payload(failed_events[-1])["error_class"] == "geo_blocked"
+    conn.close()
+
+
+def test_a_successful_download_clears_the_failure_fields(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    conn.execute(
+        "UPDATE video SET status = 'failed', error_class = 'removed', error_message = 'old', "
+        "failed_at = ?, ignored_at = ?, failure_count = 3 WHERE video_id = ?",
+        (NOW, NOW, VIDEO_ID),
+    )
+    conn.commit()
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.outcome == "new"
+    row = conn.execute(
+        "SELECT status, error_class, error_message, failed_at, ignored_at, failure_count "
+        "FROM video WHERE video_id = ?",
+        (VIDEO_ID,),
+    ).fetchone()
+    assert row is not None
+    assert row["status"] in {"downloaded", "unlinked"}
+    assert row["error_class"] is None
+    assert row["error_message"] is None
+    assert row["failed_at"] is None
+    assert row["ignored_at"] is None
+    assert int(row["failure_count"]) == 0
+    conn.close()
+
+
+def test_downloadable_videos_excludes_failed_and_ignored(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    for index, status in enumerate(("failed", "ignored", "discovered", "queued"), start=1):
+        seed_library(
+            conn,
+            settings,
+            video_id=f"aaaaaaaaaa{index}",
+            song_title=f"Song {index}",
+            track_filename=f"Artist One - Album One - {index:02d} - Song {index}.flac",
+            status=status,
+            decision="auto",
+        )
+    ids = [video.video_id for video in download.downloadable_videos(conn)]
+    assert ids == ["aaaaaaaaaa3", "aaaaaaaaaa4"]
+    conn.close()
+
+
+def test_mark_retry_state_clears_fields_and_approves_a_pending_decision(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, status="failed", decision=None)
+    conn.execute(
+        "INSERT INTO candidate (artist_id, video_id, title, source, score, signals_json, status, "
+        "created_at, updated_at) VALUES (1, ?, 'Title', 'ytmusic_omv', 90, '{}', 'pending', ?, ?)",
+        (VIDEO_ID, NOW, NOW),
+    )
+    conn.execute(
+        "UPDATE video SET error_class = 'removed', error_message = 'gone', failed_at = ?, "
+        "ignored_at = ?, failure_count = 2 WHERE video_id = ?",
+        (NOW, NOW, VIDEO_ID),
+    )
+    conn.commit()
+    assert download.mark_retry_state(conn, VIDEO_ID, actor="user") is True
+    conn.commit()
+    row = conn.execute(
+        "SELECT status, error_class, error_message, failed_at, ignored_at, failure_count, decision "
+        "FROM video WHERE video_id = ?",
+        (VIDEO_ID,),
+    ).fetchone()
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["error_class"] is None
+    assert row["error_message"] is None
+    assert row["failed_at"] is None
+    assert row["ignored_at"] is None
+    assert int(row["failure_count"]) == 2
+    assert row["decision"] == "approved"
+    candidate = conn.execute(
+        "SELECT status, decided_by, decided_at FROM candidate WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert candidate is not None
+    assert candidate["status"] == "approved"
+    assert candidate["decided_by"] == "user"
+    assert candidate["decided_at"] is not None
+
+    approved_id = SECOND_ID
+    seed_library(
+        conn,
+        settings,
+        video_id=approved_id,
+        song_title="Song Two",
+        track_filename="Artist One - Album One - 02 - Song Two.flac",
+        status="failed",
+        decision="approved",
+    )
+    assert download.mark_retry_state(conn, approved_id, actor="user") is True
+    conn.commit()
+    approved = conn.execute(
+        "SELECT status, decision FROM video WHERE video_id = ?", (approved_id,)
+    ).fetchone()
+    assert approved is not None
+    assert approved["status"] == "queued"
+    assert approved["decision"] == "approved"
+
+    discovered_id = "aaaaaaaaaa3"
+    seed_library(
+        conn,
+        settings,
+        video_id=discovered_id,
+        song_title="Song Three",
+        track_filename="Artist One - Album One - 03 - Song Three.flac",
+        status="discovered",
+        decision="auto",
+    )
+    assert download.mark_retry_state(conn, discovered_id, actor="user") is False
+    untouched = conn.execute(
+        "SELECT status FROM video WHERE video_id = ?", (discovered_id,)
+    ).fetchone()
+    assert untouched is not None
+    assert untouched["status"] == "discovered"
+    conn.close()

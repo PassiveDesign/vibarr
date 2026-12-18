@@ -226,3 +226,70 @@ def test_worker_never_claims_download_jobs(tmp_path: Path) -> None:
         assert worker.claim_next(conn, types=worker.WORKER_JOB_TYPES) is None
     finally:
         conn.close()
+
+
+def test_cancelling_a_failed_videos_job_keeps_it_failed(client: TestClient) -> None:
+    conn = db_conn(client)
+    try:
+        job_id = worker.enqueue(conn, "download", {"video_id": "aaaaaaaaaa1"})
+        conn.execute(
+            "UPDATE job SET state = 'failed', attempts = 1, max_attempts = 3 WHERE id = ?",
+            (job_id,),
+        )
+        conn.execute(
+            "UPDATE video SET status = 'failed', error_class = 'removed' "
+            "WHERE video_id = 'aaaaaaaaaa1'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    response = client.post(f"/api/queue/{job_id}/cancel", headers=auth())
+    assert response.status_code == 200
+    assert response.json()["state"] == "cancelled"
+    conn = db_conn(client)
+    try:
+        row = conn.execute(
+            "SELECT status, error_class FROM video WHERE video_id = 'aaaaaaaaaa1'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row["status"] == "failed"
+    assert row["error_class"] == "removed"
+
+
+def test_queue_retry_of_a_failed_job_clears_the_failure_fields(client: TestClient) -> None:
+    conn = db_conn(client)
+    try:
+        conn.execute(
+            "UPDATE video SET status = 'failed', decision = NULL, error_class = 'removed', "
+            "error_message = 'gone', failed_at = ?, failure_count = 2 "
+            "WHERE video_id = 'aaaaaaaaaa1'",
+            (NOW,),
+        )
+        job_id = worker.enqueue(conn, "download", {"video_id": "aaaaaaaaaa1"})
+        conn.execute(
+            "UPDATE job SET state = 'dead', attempts = 3, max_attempts = 3, error = 'removed' "
+            "WHERE id = ?",
+            (job_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    response = client.post(f"/api/queue/{job_id}/retry", headers=auth())
+    assert response.status_code == 200
+    assert response.json()["state"] == "queued"
+    conn = db_conn(client)
+    try:
+        row = conn.execute(
+            "SELECT status, decision, error_class, error_message, failed_at FROM video "
+            "WHERE video_id = 'aaaaaaaaaa1'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row["status"] == "queued"
+    assert row["decision"] == "approved"
+    assert row["error_class"] is None
+    assert row["error_message"] is None
+    assert row["failed_at"] is None

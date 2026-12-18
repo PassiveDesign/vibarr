@@ -414,10 +414,14 @@ def downloadable_videos(
     artist_ids: Sequence[int] | None = None,
     limit: int | None = None,
 ) -> tuple[VideoRecord, ...]:
-    """Videos approved for download, respecting the per-artist content-type switches."""
+    """Videos approved for download, respecting the per-artist content-type switches.
+
+    A ``failed`` video is not selected (v0.4.0, owner decision 4A): no sweep, check-now or
+    re-discovery re-enqueues it — it waits for an operator Retry on the Problems page.
+    """
     clauses = [
         "a.enabled = 1",
-        "v.status IN ('discovered', 'failed', 'queued')",
+        "v.status IN ('discovered', 'queued')",
         "v.decision IN ('auto', 'approved')",
         "(a.only_matched_track = 0 OR v.track_ref_id IS NOT NULL)",
         "(a.max_videos IS NULL OR (SELECT COUNT(*) FROM video v2 "
@@ -1132,7 +1136,8 @@ def download_video(
     status = "unlinked" if plan.unlinked or video.track_ref_id is None else "downloaded"
     conn.execute(
         "UPDATE video SET status = ?, path = ?, size_bytes = ?, quality = ?, "
-        "yt_dlp_version = ?, downloaded_at = ?, error_class = NULL, updated_at = ? "
+        "yt_dlp_version = ?, downloaded_at = ?, error_class = NULL, error_message = NULL, "
+        "failed_at = NULL, ignored_at = NULL, failure_count = 0, updated_at = ? "
         "WHERE video_id = ?",
         (status, str(target), size, quality, version, downloaded_at, downloaded_at, video.video_id),
     )
@@ -1285,10 +1290,16 @@ def relink_move(settings: Settings, conn: sqlite3.Connection, video_id: str) -> 
 def record_failure(
     conn: sqlite3.Connection, video_id: str, error_class: FailureClass | None, message: str
 ) -> None:
-    """Mark the video failed with its class so the UI can explain the retry."""
+    """Mark the video failed with its class so the UI can explain the retry.
+
+    ``error_message`` stores the message truncated to 500 characters, ``failed_at`` the UTC
+    timestamp and ``failure_count`` is incremented on every failed attempt.
+    """
+    now = now_iso()
     conn.execute(
-        "UPDATE video SET status = 'failed', error_class = ?, updated_at = ? WHERE video_id = ?",
-        (error_class, now_iso(), video_id),
+        "UPDATE video SET status = 'failed', error_class = ?, error_message = ?, failed_at = ?, "
+        "failure_count = failure_count + 1, updated_at = ? WHERE video_id = ?",
+        (error_class, (message or "")[:500], now, now, video_id),
     )
     row = conn.execute("SELECT artist_id FROM video WHERE video_id = ?", (video_id,)).fetchone()
     storage.record_event(
@@ -1304,18 +1315,45 @@ def record_failure(
 # --------------------------------------------------------------------------- queue
 
 
+def pending_download_job(conn: sqlite3.Connection, video_id: str) -> int | None:
+    """The id of a queued/running download job for this video, if one exists."""
+    row = conn.execute(
+        "SELECT id FROM job WHERE type = 'download' AND state IN ('queued', 'running') "
+        "AND payload_json LIKE ? LIMIT 1",
+        (f'%"video_id": "{video_id}"%',),
+    ).fetchone()
+    return int(row["id"]) if row is not None else None
+
+
+def mark_retry_state(conn: sqlite3.Connection, video_id: str, *, actor: str = "user") -> bool:
+    """Put a failed/ignored video back to ``queued`` and clear its failure/ignore fields.
+
+    Shared by ``POST /api/videos/{id}/retry`` and the queue's job retry so both paths agree.
+    Returns True when the video row changed.  The caller commits.
+    """
+    now = now_iso()
+    cursor = conn.execute(
+        "UPDATE video SET status = 'queued', error_class = NULL, error_message = NULL, "
+        "failed_at = NULL, ignored_at = NULL, decision = COALESCE(decision, 'approved'), "
+        "updated_at = ? WHERE video_id = ? AND status IN ('failed', 'ignored')",
+        (now, video_id),
+    )
+    conn.execute(
+        "UPDATE candidate SET status = 'approved', decided_at = ?, decided_by = ?, updated_at = ? "
+        "WHERE video_id = ? AND status = 'pending' AND artist_id = "
+        "(SELECT artist_id FROM video WHERE video_id = ?)",
+        (now, actor, now, video_id, video_id),
+    )
+    return cursor.rowcount > 0
+
+
 def enqueue_download_jobs(
     conn: sqlite3.Connection, videos: Sequence[VideoRecord], *, priority: int = 0
 ) -> list[int]:
     """Enqueue one ``download`` job per video, skipping ids already queued or running."""
     enqueued: list[int] = []
     for video in videos:
-        pending = conn.execute(
-            "SELECT id FROM job WHERE type = 'download' AND state IN ('queued', 'running') "
-            "AND payload_json LIKE ? LIMIT 1",
-            (f'%"video_id": "{video.video_id}"%',),
-        ).fetchone()
-        if pending is not None:
+        if pending_download_job(conn, video.video_id) is not None:
             continue
         job_id = worker.enqueue(conn, "download", {"video_id": video.video_id}, priority=priority)
         conn.execute(

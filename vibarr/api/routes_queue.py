@@ -109,11 +109,7 @@ def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") -> 
     payload = _payload(row["payload_json"])
     video_id = payload.get("video_id")
     if isinstance(video_id, str):
-        conn.execute(
-            "UPDATE video SET status = 'queued', error_class = NULL, updated_at = ? "
-            "WHERE video_id = ? AND status = 'failed'",
-            (worker.now_iso(), video_id),
-        )
+        download.mark_retry_state(conn, video_id, actor=actor)
     _event(
         conn,
         "job_retried",
@@ -143,7 +139,7 @@ def cancel_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") ->
     if isinstance(video_id, str):
         conn.execute(
             "UPDATE video SET status = 'discovered', updated_at = ? "
-            "WHERE video_id = ? AND status IN ('queued', 'downloading', 'failed')",
+            "WHERE video_id = ? AND status IN ('queued', 'downloading')",
             (worker.now_iso(), video_id),
         )
     _event(

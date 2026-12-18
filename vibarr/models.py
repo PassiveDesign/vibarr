@@ -16,7 +16,15 @@ ChannelSource = Literal["lidarr_links", "musicbrainz", "search", "override"]
 CandidateSource = Literal["ytmusic_omv", "imvdb", "channel_enum", "search"]
 CandidateStatus = Literal["pending", "auto", "approved", "rejected"]
 VideoStatus = Literal[
-    "discovered", "queued", "downloading", "downloaded", "unlinked", "failed", "skipped", "rejected"
+    "discovered",
+    "queued",
+    "downloading",
+    "downloaded",
+    "unlinked",
+    "failed",
+    "skipped",
+    "rejected",
+    "ignored",
 ]
 VideoDecision = Literal["auto", "approved", "rejected"]
 ContentType = Literal["music_video", "live", "lyrics", "concert", "interview", "behind_the_scenes"]

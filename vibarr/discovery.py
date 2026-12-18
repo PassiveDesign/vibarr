@@ -61,7 +61,7 @@ MAX_SEARCH_QUERIES = 3
 #: (or, from v0.4.0, a terminal failure / an operator's ignore).  The candidate row is still
 #: written; only the video row's status and decision are left alone.
 PRESERVED_STATUSES: Final[frozenset[str]] = frozenset(
-    {"queued", "downloading", "downloaded", "unlinked"}
+    {"queued", "downloading", "downloaded", "unlinked", "failed", "ignored"}
 )
 
 #: Results taken per search query.

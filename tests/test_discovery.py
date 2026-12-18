@@ -473,3 +473,45 @@ def test_a_rescan_does_not_duplicate_rejection_events(
         conn.execute("SELECT COUNT(*) FROM event WHERE kind = 'candidate_rejected'").fetchone()[0]
     )
     assert rejected == events == 1
+
+
+def test_rediscovers_preserves_failed_and_ignored(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    conn.execute(
+        "UPDATE video SET status = 'failed', decision = 'auto', error_class = 'removed', "
+        "error_message = 'Video unavailable', failed_at = ?, failure_count = 2 "
+        "WHERE video_id = 'aaaaaaaaaa1'",
+        (NOW,),
+    )
+    conn.execute("UPDATE candidate SET score = 1 WHERE video_id = 'aaaaaaaaaa1'")
+    conn.commit()
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    failed = videos(conn)["aaaaaaaaaa1"]
+    assert str(failed["status"]) == "failed"
+    assert str(failed["decision"]) == "auto"
+    assert str(failed["error_class"]) == "removed"
+    assert str(failed["error_message"]) == "Video unavailable"
+    assert str(failed["failed_at"]) == NOW
+    assert int(failed["failure_count"]) == 2
+    assert int(candidates(conn)["aaaaaaaaaa1"]["score"]) == 95
+
+    conn.execute(
+        "UPDATE video SET status = 'ignored', ignored_at = ?, error_class = 'removed' "
+        "WHERE video_id = 'aaaaaaaaaa1'",
+        (NOW,),
+    )
+    conn.execute("UPDATE candidate SET score = 1 WHERE video_id = 'aaaaaaaaaa1'")
+    conn.commit()
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    ignored = videos(conn)["aaaaaaaaaa1"]
+    assert str(ignored["status"]) == "ignored"
+    assert str(ignored["ignored_at"]) == NOW
+    assert str(ignored["error_class"]) == "removed"
+    assert int(candidates(conn)["aaaaaaaaaa1"]["score"]) == 95

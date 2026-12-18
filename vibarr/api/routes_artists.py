@@ -30,6 +30,7 @@ VIDEO_STATUSES: tuple[str, ...] = (
     "failed",
     "skipped",
     "rejected",
+    "ignored",
 )
 CANDIDATE_STATUSES: tuple[str, ...] = ("pending", "auto", "approved", "rejected")
 JOB_STATES: tuple[str, ...] = ("queued", "running", "done", "failed", "cancelled", "dead")

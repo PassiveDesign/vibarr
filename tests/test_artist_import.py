@@ -216,6 +216,7 @@ def test_stats_has_the_exact_shape(tmp_path: Path) -> None:
         "failed",
         "skipped",
         "rejected",
+        "ignored",
     }
     assert body["candidates"]["total"] == 0
     assert set(body["candidates"]["by_status"]) == {"pending", "auto", "approved", "rejected"}

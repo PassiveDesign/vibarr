@@ -15,7 +15,7 @@ from vibarr.config import Settings, load_settings
 API_KEY = "test-api-key"
 NOW = "2026-12-10T00:00:00Z"
 ARTIST_KEYS = {"id", "name", "mbid", "enabled", "counts"}
-COUNT_KEYS = {"known", "obtained", "not_obtained", "failed"}
+COUNT_KEYS = {"known", "obtained", "not_obtained", "failed", "ignored"}
 VIDEO_KEYS = {
     "video_id",
     "title",
@@ -225,12 +225,14 @@ def test_library_artists_shape_and_counts(client: TestClient) -> None:
         "obtained": 3,
         "not_obtained": 2,
         "failed": 1,
+        "ignored": 0,
     }
     assert by_name["beta"]["counts"] == {
         "known": 1,
         "obtained": 0,
         "not_obtained": 1,
         "failed": 0,
+        "ignored": 0,
     }
     # an artist with zero known videos is still listed
     assert by_name["Gamma"]["counts"] == {
@@ -238,6 +240,7 @@ def test_library_artists_shape_and_counts(client: TestClient) -> None:
         "obtained": 0,
         "not_obtained": 0,
         "failed": 0,
+        "ignored": 0,
     }
 
 
@@ -258,7 +261,13 @@ def test_library_artist_shape_and_video_keys(client: TestClient) -> None:
     assert set(body) == {"artist", "counts", "videos"}
     assert set(body["artist"]) == {"id", "name", "mbid", "enabled"}
     assert body["artist"] == {"id": 1, "name": "Artist One", "mbid": None, "enabled": True}
-    assert body["counts"] == {"known": 5, "obtained": 3, "not_obtained": 2, "failed": 1}
+    assert body["counts"] == {
+        "known": 5,
+        "obtained": 3,
+        "not_obtained": 2,
+        "failed": 1,
+        "ignored": 0,
+    }
     assert all(set(video) == VIDEO_KEYS for video in body["videos"])
     by_id = {video["video_id"]: video for video in body["videos"]}
     assert by_id["aaaaaaaaaa2"]["obtained"] is True

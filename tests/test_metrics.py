@@ -99,3 +99,15 @@ def test_no_telemetry_leaves_the_host(settings: Settings, populated: sqlite3.Con
     assert "Artist One" not in body
     assert str(settings.music_dir) not in body
     assert "http" not in body
+
+
+def test_metrics_report_the_ignored_status(settings: Settings) -> None:
+    db.migrate(settings.db_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    conn.execute("UPDATE video SET status = 'ignored' WHERE video_id = 'aaaaaaaaaa1'")
+    conn.commit()
+    body = metrics.render(conn)
+    conn.close()
+    assert 'vibarr_videos_total{status="ignored"} 1' in body
+    assert 'vibarr_videos_total{status="rejected"} 0' in body

@@ -47,6 +47,7 @@ class LibraryCounts:
     obtained: int = 0
     not_obtained: int = 0
     failed: int = 0
+    ignored: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {
@@ -54,6 +55,7 @@ class LibraryCounts:
             "obtained": self.obtained,
             "not_obtained": self.not_obtained,
             "failed": self.failed,
+            "ignored": self.ignored,
         }
 
 
@@ -89,7 +91,8 @@ def all_library_counts(conn: sqlite3.Connection) -> dict[int, LibraryCounts]:
         f"SUM(CASE WHEN {KNOWN_SQL} THEN 1 ELSE 0 END), "
         f"SUM(CASE WHEN {_KNOWN_OBTAINED} THEN 1 ELSE 0 END), "
         f"SUM(CASE WHEN {_KNOWN_NOT_OBTAINED} THEN 1 ELSE 0 END), "
-        f"SUM(CASE WHEN {KNOWN_SQL} AND v.status = 'failed' THEN 1 ELSE 0 END) "
+        f"SUM(CASE WHEN {KNOWN_SQL} AND v.status = 'failed' THEN 1 ELSE 0 END), "
+        f"SUM(CASE WHEN {KNOWN_SQL} AND v.status = 'ignored' THEN 1 ELSE 0 END) "
         "FROM video v GROUP BY v.artist_id"
     ).fetchall()
     counts: dict[int, LibraryCounts] = {}
@@ -99,6 +102,7 @@ def all_library_counts(conn: sqlite3.Connection) -> dict[int, LibraryCounts]:
             obtained=int(row[2] or 0),
             not_obtained=int(row[3] or 0),
             failed=int(row[4] or 0),
+            ignored=int(row[5] or 0),
         )
     return counts
 
