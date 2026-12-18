@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ artist.name }} — Vibarr{% endblock %}
+{% block content %}
+<p><a href="/ui/library">← Library</a></p>
+<h1>{{ artist.name }}</h1>
+<dl class="facts">
+  <dt>Known</dt><dd>{{ counts.known }}</dd>
+  <dt>Obtained</dt><dd>{{ counts.obtained }}</dd>
+  <dt>Not obtained</dt><dd>{{ counts.not_obtained }}</dd>
+  <dt>Failed</dt><dd>{{ counts.failed }}</dd>
+</dl>
+
+{% if videos %}
+<table class="videos">
+  <thead>
+    <tr>
+      <th></th>
+      <th>title</th>
+      <th>album</th>
+      <th>year</th>
+      <th>duration</th>
+      <th>type</th>
+      <th>state</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for v in videos %}
+    <tr id="video-{{ v.video_id }}">
+      <td>
+        {% if v.thumb_url %}
+        <img class="thumb small" src="{{ v.thumb_url }}" alt="" loading="lazy" />
+        {% endif %}
+      </td>
+      <td>
+        <a href="https://www.youtube.com/watch?v={{ v.video_id }}" rel="noreferrer" target="_blank">{{ v.song_title or v.title }}</a>
+      </td>
+      <td>{{ v.album or "—" }}</td>
+      <td>{{ v.year or "—" }}</td>
+      <td>{% if v.duration_s %}{{ v.duration_s }}s{% else %}—{% endif %}</td>
+      <td>{{ v.content_type }}</td>
+      <td>
+        {% if v.obtained %}
+          <span class="status on">Obtained</span>
+          <div class="muted">
+            {% if v.quality %}{{ v.quality }}{% endif %}
+            {% if v.size_bytes %}{% if v.quality %} · {% endif %}{{ v.size_bytes }} bytes{% endif %}
+            {% if v.path %}{% if v.quality or v.size_bytes %} · {% endif %}{{ v.path }}{% endif %}
+          </div>
+        {% else %}
+          <span class="status off">Not obtained</span>
+          <div class="muted">{{ v.library_state }}</div>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No known music videos for this artist yet.</p>
+{% endif %}
+{% endblock %}

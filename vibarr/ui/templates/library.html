@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Library — Vibarr{% endblock %}
+{% block content %}
+<h1>Library <span class="muted">({{ total }} artists)</span></h1>
+
+<form method="get" action="/ui/library">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search artists" />
+  <button type="submit">Search</button>
+  {% if q %}<a href="/ui/library">Clear</a>{% endif %}
+</form>
+
+{% if artists %}
+<ul class="library-list">
+  {% for a in artists %}
+  <li class="library-artist">
+    <div class="library-head">
+      <a href="/ui/library/{{ a.id }}">{{ a.name }}</a>
+      <span class="muted">{{ a.counts.obtained }} of {{ a.counts.known }} obtained</span>
+      {% if a.counts.failed %}<span class="status off">{{ a.counts.failed }} failed</span>{% endif %}
+    </div>
+    <div class="progress">
+      <span class="progress-bar" style="width: {% if a.counts.known %}{{ (a.counts.obtained * 100 / a.counts.known) | int }}{% else %}0{% endif %}%"></span>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% elif q %}
+<p class="muted">No artist matches “{{ q }}”.</p>
+{% else %}
+<p class="muted">No artists yet — run the artist import first.</p>
+{% endif %}
+{% endblock %}

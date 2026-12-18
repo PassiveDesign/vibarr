@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
-from vibarr import channels, download, plex_refresh, worker
+from vibarr import channels, download, library, plex_refresh, worker
 from vibarr.api import routes_queue, routes_videos
 from vibarr.api.deps import get_db, get_settings
 from vibarr.api.routes_artists import _artist_row, artist_summaries
@@ -139,6 +139,41 @@ def _resolve_form_channel(request: Request, raw: str) -> str:
     raise HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail="could not resolve a canonical channel id",
+    )
+
+
+@router.get("/library", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def library_page(request: Request, q: str = "") -> HTMLResponse:
+    """Read-only browse view: every artist with its known/obtained counts."""
+    conn = get_db(request)
+    artists = library.library_artists(conn, q=q or None)
+    return templates.TemplateResponse(
+        request=request,
+        name="library.html",
+        context={**base_context(request), "artists": artists, "total": len(artists), "q": q},
+    )
+
+
+@router.get(
+    "/library/{artist_id}", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)]
+)
+def library_artist_page(request: Request, artist_id: int) -> HTMLResponse:
+    """One artist's known music videos, marked obtained or not.  No mutating forms."""
+    conn = get_db(request)
+    artist = library.artist_entry(conn, artist_id)
+    if artist is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="artist not found")
+    videos = [library.library_video_payload(row) for row in library.library_videos(conn, artist_id)]
+    return templates.TemplateResponse(
+        request=request,
+        name="library_artist.html",
+        context={
+            **base_context(request),
+            "artist": artist,
+            "counts": library.artist_library_counts(conn, artist_id).as_dict(),
+            "videos": videos,
+            "total": len(videos),
+        },
     )
 
 
