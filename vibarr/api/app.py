@@ -18,7 +18,15 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
 from vibarr import __version__, db, download, storage
-from vibarr.api import deps, metrics, routes_artists, routes_plex, routes_queue, routes_videos
+from vibarr.api import (
+    deps,
+    metrics,
+    routes_artists,
+    routes_library,
+    routes_plex,
+    routes_queue,
+    routes_videos,
+)
 from vibarr.config import Settings, load_settings, startup_warnings
 from vibarr.log import bind_role, configure_logging
 from vibarr.scheduler import ArtistRefreshScheduler, NightlySweepScheduler, refresh_configured
@@ -132,6 +140,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
     app = FastAPI(title="Vibarr", version=__version__, lifespan=lifespan)
     app.include_router(metrics.router)
     app.include_router(routes_artists.router)
+    app.include_router(routes_library.router)
     app.include_router(routes_videos.router)
     app.include_router(routes_queue.router)
     app.include_router(routes_plex.router)
