@@ -38,8 +38,8 @@
   <Category>MediaServer:Video Tools:MediaApp:Video</Category>
   <ExtraSearchTerms>music video youtube lidarr plex musicvideos</ExtraSearchTerms>
   <Requires>A running Plex server and/or Lidarr instance on your network</Requires>
-  <Changes>v0.2.0 — PO-token support through an optional external bgutil HTTP provider (VIBARR_POT_PROVIDER_URL); image bundles the bgutil yt-dlp plugin and Deno 2.9.8; v0.1.1 — bot-check downloads retry once with the embedded player client (VIBARR_YTDLP_PLAYER_CLIENT); v0.1.0 — initial release: Lidarr import, channel resolution, discovery and scoring, download engine, Plex refresh, dry-run preview, notifications and metrics</Changes>
-  <Date>2026-12-15</Date>
+  <Changes>v0.3.0 — read-only Library page (/ui/library) listing every artist with its known music videos marked obtained or not; v0.2.0 — PO-token support through an optional external bgutil HTTP provider (VIBARR_POT_PROVIDER_URL); image bundles the bgutil yt-dlp plugin and Deno 2.9.8; v0.1.1 — bot-check downloads retry once with the embedded player client (VIBARR_YTDLP_PLAYER_CLIENT); v0.1.0 — initial release: Lidarr import, channel resolution, discovery and scoring, download engine, Plex refresh, dry-run preview, notifications and metrics</Changes>
+  <Date>2026-12-19</Date>
   <License>MIT</License>
   <MinVer>6.10</MinVer>
 

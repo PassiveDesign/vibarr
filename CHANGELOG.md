@@ -3,6 +3,21 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] — 2026-12-19
+
+### Added
+
+- Read-only Library browse page: `/ui/library` lists every artist with "N of M obtained", a progress bar and a failed
+  badge, with a name search (`?q=`); `/ui/library/{artist_id}` lists that artist's known music videos with thumbnail,
+  title (linked to YouTube), album, year, duration, content type and an Obtained badge (quality/size/path) or Not
+  obtained with its library state. New **Library** nav link.
+- Library API: `GET /api/library/artists?q=` and `GET /api/library/artists/{artist_id}` (read-only, `X-Api-Key`), backed
+  by the shared known/obtained vocabulary in `vibarr/library.py`.
+
+### Fixed
+
+- A re-discovery no longer resets an `unlinked` video row back to `discovered` (its placed file stays "obtained").
+
 ## [0.2.0] — 2026-12-15
 
 ### Added
@@ -107,6 +122,7 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.3.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.3.0
 [0.2.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.2.0
 [0.1.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.0
 [0.1.1]: https://github.com/passivedesign/vibarr/releases/tag/v0.1.1

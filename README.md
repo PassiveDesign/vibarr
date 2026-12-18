@@ -19,11 +19,12 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.2.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.3.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
-[`docs/operations.md`](docs/operations.md) §2.
+[`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
+which lists every artist with its known music videos marked obtained or not.
 
 ---
 
@@ -241,6 +242,11 @@ download batch. You can trigger a pass by hand with **Settings → Refresh Plex 
    prints `N new, M changed`; running it again with nothing to do prints `0 new, 0 changed`.
 8. **Refresh Plex** — automatic after each batch when `VIBARR_PLEX_REFRESH=auto`.
 
+**Browse the library.** Open **/ui/library** for a read-only view: every artist with its "N of M obtained"
+counts, a progress bar and a failed badge, searchable by name. The artist page (`/ui/library/{id}`) lists that
+artist's known music videos marked **Obtained** (with quality/size/path) or **Not obtained** with its library
+state. Nothing on these pages writes anything.
+
 Every file Vibarr writes is recorded as a `file_placed` audit row carrying the naming inputs (mode, track
 prefix, song title, token, final path). Nothing outside the music-video tree is ever deleted; the only file
 removed from a library directory is the `.part` of a Vibarr placement and a video Vibarr itself placed (on a
@@ -256,6 +262,8 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 |---|---|
 | `GET /api/health` | liveness + version + db + yt-dlp version |
 | `GET /api/artists` | artists with counts, channels, per-artist settings |
+| `GET /api/library/artists?q=` | read-only: every artist with known/obtained/not_obtained/failed counts |
+| `GET /api/library/artists/{id}` | one artist's counts and its known music videos (obtained, library_state) |
 | `GET/POST /api/artists/{id}/channels` | list, add, override or approve channels |
 | `POST /api/artists/{id}/sync` | queue a track refresh for one artist |
 | `POST /api/artists/{id}/dry-run` | exact target path + filename for every pending video, every mode |
@@ -267,7 +275,7 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
 
-`/ui/*` serves the same data: `artists`, `review`, `videos`, `jobs`, `dryrun`, `settings`.
+`/ui/*` serves the same data: `artists`, `library`, `review`, `videos`, `jobs`, `dryrun`, `settings`.
 
 ---
 

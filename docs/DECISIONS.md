@@ -210,3 +210,16 @@ were open, what was decided, and what it costs. The three decisions the brief se
     client. Image size note per A9: local `docker image inspect` could not be run in the coder environment
     (docker commands are denied there); the post-Deno size is enforced by the CI image-size budget and the CI
     build result is recorded in the release handoff.
+
+---
+
+## Library
+
+40. **"Known" and "obtained" are one vocabulary, defined once.** `vibarr/library.py` holds both the SQL fragments the
+    API/UI queries use and the Python row helpers — a video row is **known** when `decision <> 'rejected'` (NULL decision
+    included, i.e. every pending row) or its status is `downloaded`/`unlinked`, and **obtained** when its status is
+    `downloaded`/`unlinked` **and** `path` is non-empty (`unlinked` is obtained: the file is on disk in the global layout, it
+    just has no track link). Rejected candidates are hidden (owner decision 5A) except any row that is obtained. `library_state`
+    maps the statuses to `obtained | pending | failed | ignored`. **Re-discovery preserves `unlinked`** (and, from v0.4.0,
+    `failed` and `ignored`): `discovery._persist` keeps those rows' status and decision — before v0.3.0 a re-scan reset an
+    `unlinked` row to `discovered` and lost the fact that a file was already placed.
