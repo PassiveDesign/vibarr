@@ -119,6 +119,137 @@ def test_write_artwork_without_a_thumbnail_writes_nothing(tmp_path: Path) -> Non
     assert nfo.write_artwork(video, None, folder_art=True) == ()
 
 
+MOVIE_META = nfo.Metadata(
+    video_id="aaaaaaaaaa1",
+    title="Artist One - Song One (Official Music Video)",
+    artist="Artist One",
+    song_title="Song One",
+    content_type="live",
+    label="Fixture Label",
+    director="Fixture Director",
+    release_date="2026-01-02",
+    summary="Official video.",
+    year=2010,
+)
+
+
+def test_movie_nfo_maps_every_documented_tag() -> None:
+    document = ElementTree.fromstring(nfo.movie_nfo_xml(MOVIE_META))
+    assert document.tag == "movie"
+    assert document.findtext("title") == "Song One"
+    assert document.findtext("originaltitle") == "Artist One - Song One (Official Music Video)"
+    assert document.findtext("plot") == "Official video."
+    assert document.findtext("premiered") == "2026-01-02"
+    assert document.findtext("year") == "2010"
+    assert document.findtext("studio") == "Fixture Label"
+    assert document.findtext("director") == "Fixture Director"
+    assert document.findtext("set/name") == "Artist One"
+    assert [genre.text for genre in document.findall("genre")] == ["Live", "Music Video"]
+
+
+def test_movie_nfo_omits_empty_elements() -> None:
+    meta = nfo.Metadata(
+        video_id="aaaaaaaaaa2",
+        title="Raw Title",
+        artist="Artist One",
+        song_title="Song Two",
+        content_type="music_video",
+        label=None,
+        director=None,
+        release_date=None,
+        summary=None,
+        year=None,
+    )
+    document = ElementTree.fromstring(nfo.movie_nfo_xml(meta))
+    assert document.find("studio") is None
+    assert document.find("director") is None
+    assert document.find("premiered") is None
+    assert document.find("plot") is None
+    assert document.find("year") is None
+    assert document.findtext("title") == "Song Two"
+    assert document.findtext("originaltitle") == "Raw Title"
+    assert document.findtext("set/name") == "Artist One"
+    assert document.findtext("uniqueid") == "aaaaaaaaaa2"
+
+
+def test_movie_nfo_escapes_xml_text() -> None:
+    meta = nfo.Metadata(
+        video_id="aaaaaaaaaa3",
+        title="A & B <c>",
+        artist="AC/DC",
+        song_title='Rock & Roll <Live> "Cut"',
+        content_type="music_video",
+        summary="Plot with & and <tags> and > signs.",
+    )
+    document = ElementTree.fromstring(nfo.movie_nfo_xml(meta))
+    assert document.findtext("title") == 'Rock & Roll <Live> "Cut"'
+    assert document.findtext("originaltitle") == "A & B <c>"
+    assert document.findtext("plot") == "Plot with & and <tags> and > signs."
+    assert document.findtext("set/name") == "AC/DC"
+
+
+def test_movie_nfo_genres_for_music_video_are_just_music_video() -> None:
+    document = ElementTree.fromstring(nfo.movie_nfo_xml(META))
+    assert [genre.text for genre in document.findall("genre")] == ["Music Video"]
+
+
+def test_movie_nfo_has_one_vibarr_uniqueid_and_no_musicvideo_root() -> None:
+    document = ElementTree.fromstring(nfo.movie_nfo_xml(MOVIE_META))
+    assert document.tag == "movie"
+    assert document.find("musicvideo") is None
+    uniqueids = document.findall("uniqueid")
+    assert len(uniqueids) == 1
+    assert uniqueids[0].get("type") == "vibarr"
+    assert uniqueids[0].get("default") == "true"
+    assert uniqueids[0].text == "aaaaaaaaaa1"
+
+
+def test_nfo_xml_defaults_to_the_kodi_profile() -> None:
+    assert nfo.nfo_xml(META) == nfo.nfo_xml(META, profile="kodi")
+    assert nfo.nfo_xml(META).startswith(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<musicvideo>'
+    )
+    assert ElementTree.fromstring(nfo.nfo_xml(META, profile="plex")).tag == "movie"
+
+
+def test_plex_artwork_uses_the_documented_shared_folder_names(tmp_path: Path) -> None:
+    video = tmp_path / "Artist One - Song One-video.mp4"
+    video.write_bytes(b"\x00")
+    thumb = tmp_path / "upload.jpg"
+    thumb.write_bytes(b"\xff\xd8thumb")
+
+    written = nfo.write_artwork(video, thumb, folder_art=True, profile="plex")
+    assert written == (
+        tmp_path / "Artist One - Song One-video.jpg",
+        tmp_path / "Artist One - Song One-video-fanart.jpg",
+    )
+    for path in written:
+        assert path.read_bytes() == b"\xff\xd8thumb"
+    assert not (tmp_path / "Artist One - Song One-video-thumb.jpg").exists()
+    assert not (tmp_path / "poster.jpg").exists()
+    assert not (tmp_path / "fanart.jpg").exists()
+
+
+def test_kodi_artwork_is_unchanged(tmp_path: Path) -> None:
+    video = tmp_path / "Artist One - Song One-video.mp4"
+    video.write_bytes(b"\x00")
+    thumb = tmp_path / "upload.jpg"
+    thumb.write_bytes(b"\xff\xd8thumb")
+
+    written = nfo.write_artwork(video, thumb, folder_art=True, profile="kodi")
+    assert written == (
+        tmp_path / "Artist One - Song One-video-thumb.jpg",
+        tmp_path / "poster.jpg",
+        tmp_path / "fanart.jpg",
+    )
+
+
+def test_plex_artwork_without_a_thumbnail_writes_nothing(tmp_path: Path) -> None:
+    video = tmp_path / "x-video.mp4"
+    video.write_bytes(b"\x00")
+    assert nfo.write_artwork(video, None, folder_art=True, profile="plex") == ()
+
+
 def test_embed_metadata_never_raises_on_a_non_mp4(tmp_path: Path) -> None:
     broken = tmp_path / "broken.mp4"
     broken.write_bytes(b"not an mp4 at all")

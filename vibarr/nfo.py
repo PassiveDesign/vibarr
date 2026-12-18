@@ -1,16 +1,22 @@
-"""Kodi-style musicvideo ``.nfo``, artwork and embedded tags (plan §0.7, §M3.2).
+"""Sidecar writers: the NFO profiles, artwork and the embedded tags (plan §0.7, §M3).
 
-Every placed video gets three sidecars unless ``VIBARR_WRITE_NFO`` is off:
+Two NFO profiles exist, chosen by ``VIBARR_NFO_PROFILE``:
 
-* ``<video stem>.nfo`` — Kodi musicvideo XML beside the file (title, artist, album, year,
-  track, director, release date, summary, genres, and the provenance block);
-* ``<video stem>-thumb.jpg`` — the upload thumbnail, converted to JPEG by yt-dlp;
-* ``poster.jpg`` / ``fanart.jpg`` — **only** in Vibarr-owned global artist folders.  They are
-  never written inside an album directory: there they would override the album's own art
-  (plan §0.7, ASSUMPTIONS #5).
+* ``kodi`` (default) — the Kodi ``<musicvideo>`` document beside every placed file, written to
+  ``<video stem>.nfo`` (title, artist, album, year, track, director, release date, summary,
+  genres and the provenance block), plus ``<video stem>-thumb.jpg`` and — **only** in
+  Vibarr-owned global artist folders — ``poster.jpg`` / ``fanart.jpg``.  They are never written
+  inside an album directory: there they would override the album's own art (plan §0.7,
+  ASSUMPTIONS #5);
+* ``plex`` — for files stored under ``VIBARR_MUSICVIDEOS_DIR`` (global/symlink placements): a
+  Kodi-valid ``<movie>`` document at the same ``<video stem>.nfo`` path, which Plex's
+  first-party **Plex NFO Movie** agent reads, plus Plex's documented stem-keyed shared-folder
+  artwork names (``<stem>.jpg`` poster and ``<stem>-fanart.jpg`` background).  The artist is a
+  ``<set><name>`` collection and the YouTube id is the single ``<uniqueid type="vibarr">``.
+  Nothing is ever deleted: files written by earlier releases are left in place.
 
 The same metadata is embedded into the MP4 through ``mutagen`` (title/artist/album/year/track
-/genre plus freeform provenance atoms) and served as JSON by the video API, so all three views
+/genre plus freeform provenance atoms) and served as JSON by the video API, so all views
 agree.  Embedding is best-effort: a tag failure never fails a completed download, it is logged
 with the job id and the ``.nfo`` remains the source of truth.
 """
@@ -26,6 +32,7 @@ from typing import Final
 from xml.sax.saxutils import escape
 
 from vibarr import storage
+from vibarr.config import NfoProfile
 from vibarr.models import ContentType
 
 logger = logging.getLogger("vibarr.nfo")
@@ -42,6 +49,11 @@ CONTENT_GENRES: Final[dict[str, str]] = {
 }
 
 MAX_SUMMARY_CHARS: Final[int] = 1200
+
+#: Plex's documented shared-folder, stem-keyed local-asset names (findings §2.2): the poster
+#: is ``<video stem>.jpg`` and the background is ``<video stem>-fanart.jpg``.
+PLEX_POSTER_SUFFIX: Final[str] = ".jpg"
+PLEX_FANART_SUFFIX: Final[str] = "-fanart.jpg"
 
 _URL_RE: Final[re.Pattern[str]] = re.compile(r"https?://\S+")
 _HASHTAG_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)#\w+")
@@ -102,7 +114,47 @@ def _tag(name: str, value: object) -> str:
     return f"  <{name}>{escape(str(value))}</{name}>\n"
 
 
-def nfo_xml(meta: Metadata) -> str:
+def movie_genres(meta: Metadata) -> tuple[str, ...]:
+    """Genres for the ``<movie>`` profile: the declared genres plus ``Music Video``."""
+    genres = list(meta.genre_list())
+    if "Music Video" not in genres:
+        genres.append("Music Video")
+    return tuple(genres)
+
+
+def movie_nfo_xml(meta: Metadata) -> str:
+    """Render the ``<movie>`` NFO Plex's first-party NFO Movie agent reads (C16)."""
+    lines = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', "<movie>"]
+    for name, value in (
+        ("title", meta.song_title or meta.title),
+        ("originaltitle", meta.title),
+        ("plot", meta.summary),
+        ("premiered", meta.release_date),
+        ("year", meta.year),
+        ("studio", meta.label),
+        ("director", meta.director),
+    ):
+        line = _tag(name, value)
+        if line:
+            lines.append(line.rstrip("\n"))
+        if name == "year":
+            for genre in movie_genres(meta):
+                lines.append(f"  <genre>{escape(genre)}</genre>")
+    if meta.artist:
+        lines.extend(("  <set>", f"    <name>{escape(meta.artist)}</name>", "  </set>"))
+    lines.append(f'  <uniqueid type="vibarr" default="true">{escape(meta.video_id)}</uniqueid>')
+    lines.append("</movie>")
+    return "\n".join(lines) + "\n"
+
+
+def nfo_xml(meta: Metadata, *, profile: NfoProfile = "kodi") -> str:
+    """Render the sidecar document for ``profile``: ``kodi`` musicvideo or ``plex`` movie."""
+    if profile == "plex":
+        return movie_nfo_xml(meta)
+    return _musicvideo_nfo_xml(meta)
+
+
+def _musicvideo_nfo_xml(meta: Metadata) -> str:
     """Render the Kodi musicvideo ``.nfo`` document."""
     lines = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', "<musicvideo>"]
     body = "".join(
@@ -144,10 +196,10 @@ def nfo_xml(meta: Metadata) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_nfo(video_path: Path, meta: Metadata) -> Path:
-    """Write ``<video stem>.nfo`` beside the video, atomically."""
+def write_nfo(video_path: Path, meta: Metadata, *, profile: NfoProfile = "kodi") -> Path:
+    """Write ``<video stem>.nfo`` beside the video, atomically, for ``profile``."""
     target = video_path.with_suffix(".nfo")
-    storage.atomic_write(target, nfo_xml(meta))
+    storage.atomic_write(target, nfo_xml(meta, profile=profile))
     return target
 
 
@@ -156,12 +208,31 @@ def write_artwork(
     thumbnail: Path | None,
     *,
     folder_art: bool,
+    profile: NfoProfile = "kodi",
 ) -> tuple[Path, ...]:
-    """Copy the thumbnail to ``<stem>-thumb.jpg`` and, in an owned folder, the folder art."""
+    """Copy the thumbnail to the profile's artwork names beside the video.
+
+    ``kodi``: ``<stem>-thumb.jpg`` and, in an owned folder, the folder art.
+    ``plex``: the documented shared-folder per-file names ``<stem>.jpg`` (poster) and
+    ``<stem>-fanart.jpg`` (background); no ``-thumb.jpg`` and no folder art (C17).
+    """
     written: list[Path] = []
     if thumbnail is None or not thumbnail.is_file():
         return ()
     stem = video_path.with_suffix("")
+    if profile == "plex":
+        for suffix in (PLEX_POSTER_SUFFIX, PLEX_FANART_SUFFIX):
+            target = stem.parent / f"{stem.name}{suffix}"
+            try:
+                storage.atomic_copy(thumbnail, target)
+            except OSError:
+                logger.warning(
+                    "could not write plex artwork sidecar",
+                    extra={"event": "artwork_failed", "path": str(target)},
+                )
+                continue
+            written.append(target)
+        return tuple(written)
     thumb = stem.parent / f"{stem.name}-thumb.jpg"
     try:
         thumb.write_bytes(thumbnail.read_bytes())
