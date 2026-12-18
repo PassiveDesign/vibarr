@@ -60,6 +60,8 @@ def status(request: Request) -> dict[str, object]:
     return {
         "enabled": plex_refresh.enabled(settings),
         "section_id": settings.plex_section_id or None,
+        "video_section_id": settings.plex_video_section_id or None,
+        "video_section_enabled": plex_refresh.video_section_enabled(settings),
         "artist_debounce_s": settings.plex_refresh_artist_debounce_s,
         "library_debounce_s": settings.plex_refresh_library_debounce_s,
         "placements": len(plex_refresh.placed_artist_ids(conn)),

@@ -40,11 +40,14 @@ class FakePlex:
             ("Artist One", "901", "00000000-0000-0000-0000-000000000001"),
         ),
         fail: str | None = None,
+        fail_full_section: str | None = None,
     ) -> None:
         self.calls: list[tuple[str, object]] = []
+        self.section_calls: list[tuple[int, str | None]] = []
         self.artist_listings = 0
         self._artists = artists
         self._fail = fail
+        self._fail_full_section = fail_full_section
 
     def artist_section(self) -> PlexSection:
         return PlexSection(key="1", type="artist", title="Music")
@@ -59,7 +62,10 @@ class FakePlex:
     def refresh_section(self, section_id: int, path: Path | None = None) -> int:
         if self._fail is not None:
             raise AdapterError(self._fail, "recorded failure")
+        if self._fail_full_section is not None and path is None:
+            raise AdapterError(self._fail_full_section, "recorded failure")
         self.calls.append(("section", None if path is None else str(path)))
+        self.section_calls.append((section_id, None if path is None else str(path)))
         return 200
 
     def refresh_metadata(self, rating_key: str) -> int:
@@ -284,6 +290,103 @@ def test_adapter_sends_the_documented_urls_and_header() -> None:
     # Probed live: the item refresh answers GET with 404 and PUT with 200.
     assert seen[1].url.path == "/library/metadata/901/refresh"
     assert seen[1].method == "PUT"
+
+
+def _section_events(conn: sqlite3.Connection) -> list[dict[str, object]]:
+    rows = conn.execute("SELECT payload_json FROM event WHERE kind = 'plex_refresh'").fetchall()
+    payloads = [json.loads(str(row["payload_json"])) for row in rows]
+    return [payload for payload in payloads if payload.get("artist") == "video_section"]
+
+
+def test_video_section_refresh_is_off_by_default(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    fake = FakePlex()
+    report = plex_refresh.refresh_after_batch(settings, conn, [1], adapter=fake)
+
+    assert report.video_section is None
+    assert all(section_id != 0 for section_id, _ in fake.section_calls)
+    assert _section_events(conn) == []
+
+
+def test_video_section_refresh_runs_once_when_configured(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    configured = settings.model_copy(update={"plex_video_section_id": 11})
+    fake = FakePlex()
+    report = plex_refresh.refresh_after_batch(configured, conn, [1], adapter=fake)
+
+    section_calls = [call for call in fake.section_calls if call == (11, None)]
+    assert len(section_calls) == 1
+    assert report.video_section is not None
+    assert report.video_section.section_id == 11
+    assert report.video_section.scanned is True
+    assert report.video_section.error is None
+    events = _section_events(conn)
+    assert len(events) == 1
+    assert events[0]["error"] is None
+    assert events[0]["section_id"] == 11
+
+
+def test_video_section_refresh_is_debounced_for_the_library_window(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    configured = settings.model_copy(update={"plex_video_section_id": 11})
+    fake = FakePlex()
+    start = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    plex_refresh.refresh_after_batch(configured, conn, [1], adapter=fake, clock=lambda: start)
+    assert len([call for call in fake.section_calls if call == (11, None)]) == 1
+
+    inside = plex_refresh.refresh_after_batch(
+        configured, conn, [1], adapter=fake, clock=lambda: start + timedelta(seconds=1800)
+    )
+    assert inside.video_section is None
+    assert len([call for call in fake.section_calls if call == (11, None)]) == 1
+    assert len(_section_events(conn)) == 1
+
+    after = plex_refresh.refresh_after_batch(
+        configured, conn, [1], adapter=fake, clock=lambda: start + timedelta(seconds=3700)
+    )
+    assert after.video_section is not None
+    assert after.video_section.scanned is True
+    assert len([call for call in fake.section_calls if call == (11, None)]) == 2
+    assert len(_section_events(conn)) == 2
+
+
+def test_video_section_refresh_failure_is_recorded_and_shown(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    configured = settings.model_copy(update={"plex_video_section_id": 11})
+    fake = FakePlex(fail_full_section="http_retryable")
+    report = plex_refresh.refresh_after_batch(configured, conn, [1], adapter=fake)
+
+    assert report.video_section is not None
+    assert report.video_section.error == "http_retryable"
+    assert report.video_section.scanned is False
+    assert report.failed == ()
+    assert len(report.refreshed) == 1
+    failures = plex_refresh.recent_failures(conn)
+    assert any(
+        failure["artist"] == "video_section" and failure["error"] == "http_retryable"
+        for failure in failures
+    )
+
+
+def test_video_section_refresh_is_skipped_when_plex_refresh_is_never(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    never = settings.model_copy(update={"plex_refresh": "never", "plex_video_section_id": 11})
+    fake = FakePlex()
+    assert plex_refresh.video_section_enabled(never) is False
+    report = plex_refresh.refresh_after_batch(never, conn, [1], adapter=fake)
+    assert report.video_section is None
+    assert fake.section_calls == []
+    assert _section_events(conn) == []
 
 
 def test_adapter_reports_a_client_error_class() -> None:

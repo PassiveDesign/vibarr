@@ -43,6 +43,8 @@ logger = logging.getLogger("vibarr.plex_refresh")
 ARTIST_DEBOUNCE_KEY: Final[str] = "plex.artist_refresh_at"
 #: Library-wide (artist listing / full scan) debounce timestamp.
 LIBRARY_REFRESH_KEY: Final[str] = "plex.library_refresh_at"
+#: Debounce timestamp for the optional Music Videos (movie-type) section scan.
+VIDEO_SECTION_REFRESH_KEY: Final[str] = "plex.video_section_refresh_at"
 #: Cached ``{mbid|name → ratingKey}`` map from the last artist listing.
 ARTIST_INDEX_KEY: Final[str] = "plex.artist_index"
 
@@ -79,6 +81,19 @@ class ArtistRefresh:
 
 
 @dataclass(frozen=True, slots=True)
+class SectionRefresh:
+    """The optional Music Videos section scan that follows a batch."""
+
+    section_id: int
+    scanned: bool = False
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        """JSON-ready shape for the report and the event payload."""
+        return {"section_id": self.section_id, "scanned": self.scanned, "error": self.error}
+
+
+@dataclass(frozen=True, slots=True)
 class RefreshReport:
     """Outcome of one refresh pass; ``failed`` lists the artists that hit an error."""
 
@@ -88,6 +103,7 @@ class RefreshReport:
     skipped: int = 0
     artists: tuple[ArtistRefresh, ...] = field(default_factory=tuple)
     error: str | None = None
+    video_section: SectionRefresh | None = None
 
     @property
     def refreshed(self) -> tuple[ArtistRefresh, ...]:
@@ -110,12 +126,20 @@ class RefreshReport:
             "failed": len(self.failed),
             "error": self.error,
             "artists": [artist.as_dict() for artist in self.artists],
+            "video_section": (
+                self.video_section.as_dict() if self.video_section is not None else None
+            ),
         }
 
 
 def enabled(settings: Settings) -> bool:
     """True when the refresh may run: mode ``auto`` and both Plex settings present."""
     return settings.plex_refresh == "auto" and bool(settings.plex_url) and bool(settings.plex_token)
+
+
+def video_section_enabled(settings: Settings) -> bool:
+    """True when the optional Music Videos section scan is configured and Plex refresh runs."""
+    return settings.plex_video_section_id > 0 and enabled(settings)
 
 
 def build_adapter(settings: Settings) -> PlexAdapter:
@@ -306,6 +330,31 @@ def record_event(conn: sqlite3.Connection, artist: ArtistRefresh) -> None:
     )
 
 
+def record_section_event(conn: sqlite3.Connection, result: SectionRefresh) -> None:
+    """Write the audit row for the optional section scan (same keys the banner/metrics read)."""
+    payload = json.dumps(
+        {
+            "artist_id": None,
+            "artist": "video_section",
+            "section_id": result.section_id,
+            "path": None,
+            "rating_key": None,
+            "scanned": result.scanned,
+            "metadata_refreshed": False,
+            "debounced": False,
+            "error": result.error,
+            "note": "video_section",
+            "video_section_id": result.section_id,
+        },
+        ensure_ascii=False,
+    )
+    conn.execute(
+        "INSERT INTO event (ts, kind, artist_id, video_id, job_id, payload_json) "
+        "VALUES (?, ?, NULL, NULL, ?, ?)",
+        (_iso(now_utc()), EVENT_KIND, _job_id(), payload),
+    )
+
+
 def recent_failures(conn: sqlite3.Connection, *, limit: int = 20) -> tuple[dict[str, object], ...]:
     """The most recent failed refresh rows, newest first — the settings-page banner."""
     rows = conn.execute(
@@ -467,6 +516,29 @@ def _refresh_after_batch(
             extra={"event": "plex_refresh", **result.as_dict()},
         )
 
+    video_section: SectionRefresh | None = None
+    if video_section_enabled(settings):
+        video_section_id = settings.plex_video_section_id
+        if _debounced(
+            conn,
+            VIDEO_SECTION_REFRESH_KEY,
+            window_s=settings.plex_refresh_library_debounce_s,
+            now=now,
+        ):
+            video_section = None  # inside the debounce window: no call, no event
+        else:
+            try:
+                client.refresh_section(video_section_id)
+                video_section = SectionRefresh(section_id=video_section_id, scanned=True)
+                _mark(conn, VIDEO_SECTION_REFRESH_KEY, now)
+            except AdapterError as exc:
+                video_section = SectionRefresh(section_id=video_section_id, error=exc.error_class)
+            record_section_event(conn, video_section)
+            logger.info(
+                "plex video section refresh",
+                extra={"event": "plex_video_section_refresh", **video_section.as_dict()},
+            )
+
     conn.commit()
     report = RefreshReport(
         enabled=True,
@@ -474,6 +546,7 @@ def _refresh_after_batch(
         library_scan=library_scan,
         skipped=skipped,
         artists=tuple(artists),
+        video_section=video_section,
     )
     logger.info(
         "plex refresh pass finished",
