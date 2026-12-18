@@ -20,7 +20,7 @@ from pathlib import Path
 
 import uvicorn
 
-from vibarr import __version__, channels, db, discovery, download, sync, worker
+from vibarr import __version__, channels, db, discovery, download, nfo, sync, worker
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.api.app import create_app
@@ -210,6 +210,24 @@ def _upgrade_ytdlp(settings: Settings, version: str | None) -> int:
     return 0 if binary.exists() else 1
 
 
+def _nfo_refresh(settings: Settings) -> int:
+    """Rewrite NFO + artwork for obtained videos in the music-videos share.
+
+    A maintenance command like ``migrate`` and ``upgrade-ytdlp``: no job row (the ``job.type``
+    CHECK is not widened for it), no network, and it ignores ``VIBARR_WRITE_NFO`` — an explicit
+    operator request prints one JSON summary line.
+    """
+    settings.config_dir.mkdir(parents=True, exist_ok=True)
+    db.migrate(settings.db_path)
+    conn = db.connect(settings.db_path)
+    try:
+        report = nfo.backfill(settings, conn)
+    finally:
+        conn.close()
+    print(json.dumps(report.as_dict(), ensure_ascii=False))
+    return 0
+
+
 def _run(argv: Sequence[str], *, timeout: float) -> None:
     """Run one installer command; raise with a short reason when it fails."""
     completed = subprocess.run(  # noqa: S603 - argv built locally
@@ -253,6 +271,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "upgrade-ytdlp", help="install a newer yt-dlp under /config (M3)"
     )
     upgrade.add_argument("--version", dest="ytdlp_version", default=None, help="yt-dlp version")
+    subcommands.add_parser(
+        "nfo-refresh", help="rewrite NFO + artwork for obtained videos in the music-videos share"
+    )
     subcommands.add_parser("version", help="print the version and exit")
     return parser
 
@@ -293,6 +314,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "upgrade-ytdlp":
         return _upgrade_ytdlp(settings, args.ytdlp_version)
+
+    if command == "nfo-refresh":
+        return _nfo_refresh(settings)
 
     milestone = _IMPLEMENTED_IN.get(command, "a later milestone")
     print(f"{command}: implemented in {milestone}", file=sys.stderr)

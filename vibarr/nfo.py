@@ -23,16 +23,18 @@ with the job id and the ``.nfo`` remains the source of truth.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 from xml.sax.saxutils import escape
 
 from vibarr import storage
-from vibarr.config import NfoProfile
+from vibarr.config import NfoProfile, Settings
 from vibarr.models import ContentType
 
 logger = logging.getLogger("vibarr.nfo")
@@ -56,6 +58,7 @@ PLEX_POSTER_SUFFIX: Final[str] = ".jpg"
 PLEX_FANART_SUFFIX: Final[str] = "-fanart.jpg"
 
 _URL_RE: Final[re.Pattern[str]] = re.compile(r"https?://\S+")
+_ISO_DATE_RE: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}")
 _HASHTAG_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|\s)#\w+")
 _CREDIT_RE: Final[re.Pattern[str]] = re.compile(
     r"(?im)^\s*(?:directed by|director|produced by|follow|subscribe|listen|stream|"
@@ -301,3 +304,121 @@ def embed_metadata(video_path: Path, meta: Metadata) -> bool:
         )
         return False
     return True
+
+
+# --------------------------------------------------------------------------- backfill (C19)
+
+
+@dataclass(frozen=True, slots=True)
+class BackfillReport:
+    """Counts for one ``nfo-refresh`` pass; ``as_dict()`` is the one JSON summary line."""
+
+    checked: int = 0
+    written: int = 0
+    unchanged: int = 0
+    missing: int = 0
+    skipped_outside: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        """JSON-ready summary printed by the CLI."""
+        return {
+            "checked": self.checked,
+            "written": self.written,
+            "unchanged": self.unchanged,
+            "missing": self.missing,
+            "skipped_outside": self.skipped_outside,
+        }
+
+
+def _write_if_changed(target: Path, data: bytes) -> bool:
+    """Atomically write ``data`` unless the file already holds exactly these bytes."""
+    try:
+        if target.is_file() and target.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    storage.atomic_write(target, data)
+    return True
+
+
+def _sibling_info_json(video_path: Path) -> dict[str, object]:
+    """The ``<stem>.info.json`` yt-dlp left beside ``video_path``, or ``{}``."""
+    path = video_path.with_name(f"{video_path.stem}.info.json")
+    try:
+        decoded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(decoded, dict):
+        return {}
+    return cast("dict[str, object]", decoded)
+
+
+def _iso_date(raw: str | None) -> str | None:
+    """``YYYY-MM-DD`` from an ISO-8601 timestamp prefix, else ``None``."""
+    if not raw or not _ISO_DATE_RE.match(raw):
+        return None
+    return raw[:10]
+
+
+def _artwork_source(video_path: Path) -> Path | None:
+    """The first existing artwork file for the video: the kodi thumb, poster, then fanart."""
+    stem = video_path.with_suffix("")
+    for suffix in ("-thumb.jpg", PLEX_POSTER_SUFFIX, PLEX_FANART_SUFFIX):
+        candidate = stem.parent / f"{stem.name}{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def backfill(settings: Settings, conn: sqlite3.Connection) -> BackfillReport:
+    """Rewrite NFO + artwork for every obtained video under ``VIBARR_MUSICVIDEOS_DIR``.
+
+    Idempotent: files whose bytes already match are left untouched, so a second run reports
+    ``written: 0``.  Never reads or writes the media file, never deletes anything, never
+    calls the network, and ignores ``VIBARR_WRITE_NFO`` (an explicit operator request).
+    Paths outside the share are refused before any read or write.
+    """
+    from vibarr import download  # function-local import: download imports nfo at module level
+
+    checked = written_count = unchanged = missing = skipped_outside = 0
+    for video in download.obtained_videos(conn):
+        if not video.path:
+            continue
+        path = Path(video.path)
+        if not storage.is_within(settings.musicvideos_dir, path):
+            skipped_outside += 1
+            continue
+        checked += 1
+        if not path.is_file():
+            missing += 1
+            continue
+        info = _sibling_info_json(path)
+        release_date = download.release_date(info) or _iso_date(video.published_at)
+        meta = download.assemble_metadata(
+            video,
+            release_date=release_date,
+            director=None,
+            downloaded_at=video.downloaded_at,
+            quality=video.quality,
+        )
+        profile = settings.nfo_profile  # this command only ever visits the music-videos share
+        changed = _write_if_changed(
+            path.with_suffix(".nfo"), nfo_xml(meta, profile=profile).encode("utf-8")
+        )
+        if profile == "plex":
+            source = _artwork_source(path)
+            if source is not None:
+                data = source.read_bytes()
+                stem = path.with_suffix("")
+                poster = _write_if_changed(stem.parent / f"{stem.name}.jpg", data)
+                fanart = _write_if_changed(stem.parent / f"{stem.name}-fanart.jpg", data)
+                changed = poster or fanart or changed
+        written_count += 1 if changed else 0
+        unchanged += 0 if changed else 1
+    return BackfillReport(
+        checked=checked,
+        written=written_count,
+        unchanged=unchanged,
+        missing=missing,
+        skipped_outside=skipped_outside,
+    )
