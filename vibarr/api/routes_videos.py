@@ -17,13 +17,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime
-from typing import cast
+from typing import Final, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from vibarr import download as download_engine
-from vibarr import matching
+from vibarr import library, matching, worker
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.api.routes_artists import VIDEO_STATUSES
 from vibarr.config import Settings
@@ -113,6 +113,10 @@ def video_payload(row: sqlite3.Row) -> dict[str, object]:
         ),
         "downloaded_at": (str(row["downloaded_at"]) if row["downloaded_at"] is not None else None),
         "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
+        "error_message": (str(row["error_message"]) if row["error_message"] is not None else None),
+        "failed_at": str(row["failed_at"]) if row["failed_at"] is not None else None,
+        "failure_count": int(row["failure_count"]) if row["failure_count"] is not None else 0,
+        "ignored_at": str(row["ignored_at"]) if row["ignored_at"] is not None else None,
         "content_type": str(row["content_type"]),
         "signals": _decode_signals(row["signals_json"]),
         "candidate": candidate,
@@ -255,6 +259,7 @@ def select_videos(
     status_filter: str | None = None,
     artist_id: int | None = None,
     decision: str | None = None,
+    error_class: str | None = None,
     pending_only: bool = False,
     limit: int = 100,
     offset: int = 0,
@@ -271,6 +276,9 @@ def select_videos(
     if decision is not None:
         clauses.append("v.decision = ?")
         parameters.append(decision)
+    if error_class is not None:
+        clauses.append("v.error_class = ?")
+        parameters.append(error_class)
     if pending_only:
         clauses.append("v.decision IS NULL")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -280,6 +288,135 @@ def select_videos(
         (*parameters, limit, offset),
     ).fetchall()
     return (int(total_row[0]) if total_row is not None else 0), list(rows)
+
+
+_IGNORABLE_STATUSES: tuple[str, ...] = ("discovered", "failed", "skipped", "queued")
+_RETRYABLE_STATUSES: tuple[str, ...] = ("failed", "ignored")
+RETRY_JOB_PRIORITY: Final[int] = 1
+
+
+def retry_video(
+    conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+) -> dict[str, object]:
+    """Queue a failed or ignored video again as a fresh download job (operator action)."""
+    row = video_row(conn, video_id)
+    current = str(row["status"])
+    if current not in _RETRYABLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"only failed or ignored videos can be retried (status is {current!r})",
+        )
+    existing = download_engine.pending_download_job(conn, video_id)
+    if existing is not None:
+        job_id, job_created = existing, False
+    else:
+        job_id = worker.enqueue(
+            conn, "download", {"video_id": video_id}, priority=RETRY_JOB_PRIORITY
+        )
+        job_created = True
+    download_engine.mark_retry_state(conn, video_id, actor=actor)
+    record_event(
+        conn,
+        kind="video_retried",
+        artist_id=int(row["artist_id"]),
+        video_id=video_id,
+        payload={
+            "actor": actor,
+            "previous_status": current,
+            "previous_error_class": (
+                str(row["error_class"]) if row["error_class"] is not None else None
+            ),
+            "job_id": job_id,
+            "job_created": job_created,
+        },
+    )
+    conn.commit()
+    return {
+        "video": video_payload(video_row(conn, video_id)),
+        "job_id": job_id,
+        "job_created": job_created,
+    }
+
+
+def ignore_video(
+    conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+) -> dict[str, object]:
+    """Ignore a video: it leaves every sweep until it is unignored (operator action)."""
+    row = video_row(conn, video_id)
+    current = str(row["status"])
+    if current == "ignored":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="video is already ignored"
+        )
+    if current == "downloading":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="video is downloading; cancel its job first",
+        )
+    if library.is_obtained({"status": row["status"], "path": row["path"]}):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="video is already obtained"
+        )
+    if current not in _IGNORABLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"cannot ignore a video with status {current!r}",
+        )
+    now = _now()
+    cancelled = conn.execute(
+        "UPDATE job SET state = 'cancelled', error = 'ignored by operator', updated_at = ? "
+        "WHERE type = 'download' AND state = 'queued' AND payload_json LIKE ?",
+        (now, f'%"video_id": "{video_id}"%'),
+    ).rowcount
+    conn.execute(
+        "UPDATE video SET status = 'ignored', ignored_at = ?, updated_at = ? WHERE video_id = ?",
+        (now, now, video_id),
+    )
+    record_event(
+        conn,
+        kind="video_ignored",
+        artist_id=int(row["artist_id"]),
+        video_id=video_id,
+        payload={
+            "actor": actor,
+            "previous_status": current,
+            "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
+            "cancelled_jobs": int(cancelled),
+        },
+    )
+    conn.commit()
+    return video_payload(video_row(conn, video_id))
+
+
+def unignore_video(
+    conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+) -> dict[str, object]:
+    """Return an ignored video to the library as ``discovered``."""
+    row = video_row(conn, video_id)
+    current = str(row["status"])
+    if current != "ignored":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"only ignored videos can be unignored (status is {current!r})",
+        )
+    conn.execute(
+        "UPDATE video SET status = 'discovered', ignored_at = NULL, updated_at = ? "
+        "WHERE video_id = ?",
+        (_now(), video_id),
+    )
+    record_event(
+        conn,
+        kind="video_unignored",
+        artist_id=int(row["artist_id"]),
+        video_id=video_id,
+        payload={
+            "actor": actor,
+            "previous_status": "ignored",
+            "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
+        },
+    )
+    conn.commit()
+    return video_payload(video_row(conn, video_id))
 
 
 @router.get("/videos")
@@ -341,3 +478,21 @@ def post_relink(request: Request, video_id: str, body: RelinkRequest) -> dict[st
         actor="user",
         settings=get_settings(request),
     )
+
+
+@router.post("/videos/{video_id}/retry")
+def post_retry(request: Request, video_id: str) -> dict[str, object]:
+    """Retry a failed or ignored video: a fresh download job and cleared failure fields."""
+    return retry_video(get_db(request), video_id, actor="user")
+
+
+@router.post("/videos/{video_id}/ignore")
+def post_ignore(request: Request, video_id: str) -> dict[str, object]:
+    """Ignore a video so no sweep or re-discovery picks it up again."""
+    return ignore_video(get_db(request), video_id, actor="user")
+
+
+@router.post("/videos/{video_id}/unignore")
+def post_unignore(request: Request, video_id: str) -> dict[str, object]:
+    """Return an ignored video to discovered."""
+    return unignore_video(get_db(request), video_id, actor="user")
