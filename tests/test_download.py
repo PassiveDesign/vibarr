@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 from m3_fixtures import (
@@ -1040,4 +1041,171 @@ def test_mark_retry_state_clears_fields_and_approves_a_pending_decision(tmp_path
     ).fetchone()
     assert untouched is not None
     assert untouched["status"] == "discovered"
+    conn.close()
+
+
+def test_global_placement_in_the_plex_profile_writes_a_movie_nfo_and_plex_art(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    assert outcome.path == target
+
+    nfo_text = target.with_suffix(".nfo").read_text(encoding="utf-8")
+    assert nfo_text.startswith('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+    document = ElementTree.fromstring(nfo_text)
+    assert document.tag == "movie"
+    assert document.findtext("title") == "Song One"
+    assert document.findtext("premiered") == "2026-01-02"
+
+    assert target.with_suffix(".jpg").is_file()
+    assert target.with_name(f"{target.stem}-fanart.jpg").is_file()
+    assert not target.with_name(f"{target.stem}-thumb.jpg").exists()
+    assert not (target.parent / "poster.jpg").exists()
+    assert not (target.parent / "fanart.jpg").exists()
+    conn.close()
+
+
+def test_symlink_placement_in_the_plex_profile_writes_the_movie_nfo_at_the_share_target(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="symlink", VIBARR_NFO_PROFILE="plex")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    stored = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    link = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    assert outcome.path == stored
+    assert link.is_symlink()
+    assert ElementTree.fromstring(stored.with_suffix(".nfo").read_text(encoding="utf-8")).tag == (
+        "movie"
+    )
+    assert not link.with_suffix(".nfo").exists()
+    assert not link.with_suffix(".jpg").exists()
+    conn.close()
+
+
+def test_inline_placement_keeps_the_musicvideo_nfo_in_the_plex_profile(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="inline", VIBARR_NFO_PROFILE="plex")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    target = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    assert outcome.path == target
+    assert ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8")).tag == (
+        "musicvideo"
+    )
+    assert target.with_name(f"{target.stem}-thumb.jpg").is_file()
+    assert not target.with_suffix(".jpg").exists()
+    conn.close()
+
+
+def test_kodi_profile_is_still_the_default_for_global_files(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    assert outcome.path == target
+    assert ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8")).tag == (
+        "musicvideo"
+    )
+    assert target.with_name(f"{target.stem}-thumb.jpg").is_file()
+    assert (target.parent / "poster.jpg").is_file()
+    assert (target.parent / "fanart.jpg").is_file()
+    conn.close()
+
+
+def test_obtained_videos_returns_only_placed_rows(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    rows = (
+        ("aaaaaaaaaa1", "downloaded", "Artist One - Song One-video.mp4"),
+        ("aaaaaaaaaa2", "unlinked", "Artist One - Song Two-video.mp4"),
+        ("aaaaaaaaaa3", "discovered", "Artist One - Song Three-video.mp4"),
+        ("aaaaaaaaaa4", "failed", "Artist One - Song Four-video.mp4"),
+        ("aaaaaaaaaa5", "downloaded", None),
+    )
+    for index, (video_id, status, path) in enumerate(rows, start=1):
+        seed_library(
+            conn,
+            settings,
+            video_id=video_id,
+            song_title=f"Song {index}",
+            track_filename=f"Artist One - Album One - {index:02d} - Song {index}.flac",
+            status=status,
+            decision="auto",
+        )
+        conn.execute(
+            "UPDATE video SET path = ?, published_at = ?, downloaded_at = ?, quality = ? "
+            "WHERE video_id = ?",
+            (
+                f"{settings.musicvideos_dir}/Artist One/{path}" if path else None,
+                "2026-01-02T00:00:00Z",
+                NOW,
+                "1080p",
+                video_id,
+            ),
+        )
+    conn.commit()
+
+    records = download.obtained_videos(conn)
+    assert [record.video_id for record in records] == ["aaaaaaaaaa1", "aaaaaaaaaa2"]
+    assert records[0].published_at == "2026-01-02T00:00:00Z"
+    assert records[0].downloaded_at == NOW
+    assert records[0].quality == "1080p"
+    conn.close()
+
+
+def test_assemble_metadata_is_the_single_assembler(tmp_path: Path) -> None:
+    from vibarr.adapters.imvdb import ImvdbVideo
+
+    csv = tmp_path / "imvdb.csv"
+    csv.write_text("fixture-mbid,42\n", encoding="utf-8")
+    settings = m3_settings(
+        tmp_path,
+        VIBARR_IMVDB_ENABLED="true",
+        VIBARR_IMVDB_KEY="fixture-key",
+        VIBARR_IMVDB_ENTITY_CSV=str(csv),
+    )
+    conn = connect(settings)
+    seed_library(conn, settings)
+    conn.execute("UPDATE artist SET mbid = 'fixture-mbid' WHERE id = 1")
+    conn.commit()
+    video = download.load_video(conn, VIDEO_ID)
+
+    class FakeImvdb:
+        def artist_videos(self, entity_id: int) -> tuple[ImvdbVideo, ...]:
+            assert entity_id == 42
+            return (
+                ImvdbVideo(
+                    imvdb_id=7,
+                    song_title="Song One",
+                    year=2010,
+                    artists=("Artist One",),
+                    youtube_id=VIDEO_ID,
+                    director="Fixture Director",
+                ),
+            )
+
+    direct = download.assemble_metadata(
+        video,
+        release_date="2026-01-02",
+        director="Fixture Director",
+        downloaded_at=NOW,
+        quality="1080p",
+    )
+    via_private = download._metadata(
+        settings,
+        video,
+        Path("/musicvideos/Artist One/Artist One - Song One-video.mp4"),
+        {"upload_date": "20260102"},
+        downloaded_at=NOW,
+        quality="1080p",
+        imvdb_adapter=FakeImvdb(),
+    )
+    assert direct == via_private
     conn.close()

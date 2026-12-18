@@ -15,8 +15,10 @@ engine itself is deliberately linear and auditable:
    places it through ``.part`` + ``os.replace``, and every placement writes a ``file_placed``
    event carrying the naming inputs so "why is this file named this?" is answerable from the
    audit log alone.
-5. **Sidecars** — ``.nfo``, ``.info.json``, ``.description`` and ``<stem>-thumb.jpg``
-   (:mod:`vibarr.nfo`), plus embedded tags when mutagen can write them.
+5. **Sidecars** — ``.nfo``, ``.info.json``, ``.description`` and the artwork
+   (:mod:`vibarr.nfo`) for the NFO profile that applies to the target (``kodi`` by default,
+   ``plex`` for files under the music-videos share when ``VIBARR_NFO_PROFILE=plex``), plus
+   embedded tags when mutagen can write them.
 
 Failures are classified from yt-dlp's output tail into the plan's six classes
 (``geo_blocked``, ``members_only``, ``removed``, ``age_gated``, ``bot_check``, ``no_stream``).
@@ -54,7 +56,7 @@ from vibarr.adapters.ytdlp import (
     YtDlpAdapter,
     cookies_session_copy,
 )
-from vibarr.config import AUTO_PLAYER_CLIENT, Settings
+from vibarr.config import AUTO_PLAYER_CLIENT, NfoProfile, Settings
 from vibarr.log import current_job_id, job_context
 from vibarr.models import ContentType
 
@@ -207,6 +209,9 @@ class VideoRecord:
     track_album: str | None
     track_year: int | None
     track_number: int | None
+    published_at: str | None = None
+    downloaded_at: str | None = None
+    quality: str | None = None
 
     @property
     def song(self) -> str:
@@ -363,22 +368,43 @@ def build_download_argv(
     return tuple(argv)
 
 
+#: The columns every :class:`VideoRecord` query selects (shared by :func:`load_video`,
+#: :func:`downloadable_videos` and :func:`obtained_videos`).
+_VIDEO_RECORD_COLUMNS: Final[str] = (
+    "v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
+    "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
+    "v.path, v.track_ref_id, v.published_at, v.downloaded_at, v.quality, "
+    "a.name AS artist_name, a.mbid AS artist_mbid, "
+    "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
+    "t.album_title AS track_album, t.album_year AS track_year, "
+    "t.absolute_track_number AS track_number"
+)
+_VIDEO_RECORD_FROM: Final[str] = (
+    "FROM video v JOIN artist a ON a.id = v.artist_id "
+    "LEFT JOIN track_ref t ON t.id = v.track_ref_id"
+)
+_VIDEO_RECORD_SELECT: Final[str] = f"SELECT {_VIDEO_RECORD_COLUMNS} {_VIDEO_RECORD_FROM}"
+
+
 def load_video(conn: sqlite3.Connection, video_id: str) -> VideoRecord:
     """Load one video with its artist and track, or raise :class:`LookupError`."""
     row = conn.execute(
-        "SELECT v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
-        "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
-        "v.path, v.track_ref_id, a.name AS artist_name, a.mbid AS artist_mbid, "
-        "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
-        "t.album_title AS track_album, t.album_year AS track_year, "
-        "t.absolute_track_number AS track_number "
-        "FROM video v JOIN artist a ON a.id = v.artist_id "
-        "LEFT JOIN track_ref t ON t.id = v.track_ref_id WHERE v.video_id = ?",
+        f"{_VIDEO_RECORD_SELECT} WHERE v.video_id = ?",
         (video_id,),
     ).fetchone()
     if row is None:
         raise LookupError(f"video {video_id} not found")
     return _video_record(row)
+
+
+def obtained_videos(conn: sqlite3.Connection) -> tuple[VideoRecord, ...]:
+    """Every placed video (``downloaded`` or ``unlinked`` with a path) — the backfill's input."""
+    rows = conn.execute(
+        f"{_VIDEO_RECORD_SELECT} "
+        "WHERE v.status IN ('downloaded', 'unlinked') "
+        "AND v.path IS NOT NULL AND v.path <> '' ORDER BY v.video_id"
+    ).fetchall()
+    return tuple(_video_record(row) for row in rows)
 
 
 def _video_record(row: sqlite3.Row) -> VideoRecord:
@@ -405,6 +431,9 @@ def _video_record(row: sqlite3.Row) -> VideoRecord:
         track_album=str(row["track_album"]) if row["track_album"] is not None else None,
         track_year=int(row["track_year"]) if row["track_year"] is not None else None,
         track_number=(int(row["track_number"]) if row["track_number"] is not None else None),
+        published_at=(str(row["published_at"]) if row["published_at"] is not None else None),
+        downloaded_at=(str(row["downloaded_at"]) if row["downloaded_at"] is not None else None),
+        quality=str(row["quality"]) if row["quality"] is not None else None,
     )
 
 
@@ -433,15 +462,8 @@ def downloadable_videos(
         clauses.append(f"v.artist_id IN ({placeholders})")
         parameters.extend(int(artist_id) for artist_id in artist_ids)
     sql = (
-        "SELECT v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
-        "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
-        "v.path, v.track_ref_id, a.name AS artist_name, a.mbid AS artist_mbid, "
-        "a.content_types AS artist_content_types, "
-        "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
-        "t.album_title AS track_album, t.album_year AS track_year, "
-        "t.absolute_track_number AS track_number "
-        "FROM video v JOIN artist a ON a.id = v.artist_id "
-        "LEFT JOIN track_ref t ON t.id = v.track_ref_id "
+        f"SELECT a.content_types AS artist_content_types, {_VIDEO_RECORD_COLUMNS} "
+        f"{_VIDEO_RECORD_FROM} "
         f"WHERE {' AND '.join(clauses)} ORDER BY v.artist_id, v.score DESC, v.video_id"
     )
     rows = conn.execute(sql, tuple(parameters)).fetchall()
@@ -596,6 +618,13 @@ def resolve_target(
         )
 
     return TargetPlan(mode="global", directory=artist_dir, filename=global_name)
+
+
+def nfo_profile(settings: Settings, target: Path) -> NfoProfile:
+    """``plex`` for files under the music-videos share when the setting asks for it, else kodi."""
+    if settings.nfo_profile == "plex" and storage.is_within(settings.musicvideos_dir, target):
+        return "plex"
+    return "kodi"
 
 
 def _track_directory(settings: Settings, video: VideoRecord) -> tuple[Path | None, str | None]:
@@ -757,7 +786,8 @@ def _quality_from_info(info: Mapping[str, object]) -> str | None:
     return None
 
 
-def _release_date(info: Mapping[str, object]) -> str | None:
+def release_date(info: Mapping[str, object]) -> str | None:
+    """``upload_date`` (``YYYYMMDD``) from a yt-dlp info JSON as ``YYYY-MM-DD``."""
     raw = info.get("upload_date")
     if isinstance(raw, str) and len(raw) == 8 and raw.isdigit():
         return f"{raw[0:4]}-{raw[4:6]}-{raw[6:8]}"
@@ -940,16 +970,15 @@ def _imvdb_director(
     return None
 
 
-def _metadata(
-    settings: Settings,
+def assemble_metadata(
     video: VideoRecord,
-    target: Path,
-    info: Mapping[str, object],
     *,
-    downloaded_at: str,
+    release_date: str | None,
+    director: str | None,
+    downloaded_at: str | None,
     quality: str | None,
-    imvdb_adapter: DirectorSource | None,
 ) -> nfo.Metadata:
+    """The one metadata assembly every sidecar profile, tag write and JSON view is built from."""
     return nfo.Metadata(
         video_id=video.video_id,
         title=video.title,
@@ -960,11 +989,30 @@ def _metadata(
         album_artist=video.artist_name,
         year=video.year or video.track_year,
         track_number=video.track_number,
-        director=_imvdb_director(settings, video, adapter=imvdb_adapter),
-        release_date=_release_date(info),
+        director=director,
+        release_date=release_date,
         summary=nfo.clean_summary(video.description),
         source_url=f"https://www.youtube.com/watch?v={video.video_id}",
         channel=video.uploader or video.channel_id,
+        downloaded_at=downloaded_at,
+        quality=quality,
+    )
+
+
+def _metadata(
+    settings: Settings,
+    video: VideoRecord,
+    target: Path,
+    info: Mapping[str, object],
+    *,
+    downloaded_at: str,
+    quality: str | None,
+    imvdb_adapter: DirectorSource | None,
+) -> nfo.Metadata:
+    return assemble_metadata(
+        video,
+        release_date=release_date(info),
+        director=_imvdb_director(settings, video, adapter=imvdb_adapter),
         downloaded_at=downloaded_at,
         quality=quality,
     )
@@ -1120,12 +1168,14 @@ def download_video(
         imvdb_adapter=imvdb_adapter,
     )
     if settings.write_nfo:
-        nfo.write_nfo(target, metadata)
+        profile = nfo_profile(settings, target)
+        nfo.write_nfo(target, metadata, profile=profile)
         thumbnail = _first_existing(staging, video.video_id, (".jpg", ".webp", ".png"))
         nfo.write_artwork(
             target,
             thumbnail,
-            folder_art=storage.is_within(settings.musicvideos_dir, target),
+            folder_art=profile == "kodi" and storage.is_within(settings.musicvideos_dir, target),
+            profile=profile,
         )
         nfo.embed_metadata(target, metadata)
 
