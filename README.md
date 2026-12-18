@@ -19,12 +19,12 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.4.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.5.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
-which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically.
+which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section.
 
 ---
 
@@ -124,6 +124,7 @@ with a message naming every offending variable.
 | `VIBARR_PLEX_URL` | `""` | e.g. `http://plex.example.test:32400` |
 | `VIBARR_PLEX_TOKEN` | `""` | Plex → Settings → Troubleshooting → Get token |
 | `VIBARR_PLEX_SECTION_ID` | `0` | `0` discovers your artist-type (music) section automatically |
+| `VIBARR_PLEX_VIDEO_SECTION_ID` | `0` | optional movie-type Music Videos section to refresh after a batch that placed videos; `0` = off |
 | `VIBARR_PLEX_REFRESH` | `auto` | `auto` scans + refreshes after every batch; `never` = files only |
 | `VIBARR_MUSIC_DIR` | `/music` | container path of the music share (path parity with Lidarr) |
 | `VIBARR_MUSICVIDEOS_DIR` | `/musicvideos` | container path of the music-video share |
@@ -162,6 +163,7 @@ with a message naming every offending variable.
 | `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
 | `VIBARR_DURATION_TOLERANCE_S` | `25` | hard duration ceiling for a match |
 | `VIBARR_WRITE_NFO` | `true` | Kodi-style musicvideo NFO + artwork beside each file |
+| `VIBARR_NFO_PROFILE` | `kodi` | `kodi` = Kodi musicvideo NFO beside every file (default); `plex` = Kodi movie NFO + Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR` (Plex NFO Movie agent); inline files keep `kodi` |
 | `VIBARR_IMVDB_ENABLED` / `VIBARR_IMVDB_KEY` / `VIBARR_IMVDB_ENTITY_CSV` | off | optional secondary source; search API is retired |
 
 ### Ops
@@ -219,6 +221,35 @@ Debounced to one per artist per 10 minutes and one library-wide operation per ho
 hammer Plex. Failures are shown on **/ui/settings** and recorded as `plex_refresh` audit rows; they never stop a
 download batch. You can trigger a pass by hand with **Settings → Refresh Plex now** or
 `POST /api/plex/refresh`.
+
+### Plex metadata for music videos (Plex NFO Movie)
+
+For a **Movies-type** "Music Videos" library pointing at the music-videos share, Vibarr can write the metadata
+sidecars Plex's first-party **Plex NFO Movie** agent reads:
+
+1. Set `VIBARR_NFO_PROFILE=plex` (default `kodi`). Files stored under `VIBARR_MUSICVIDEOS_DIR` (global and
+   symlink placements) then get a Kodi-valid `<movie>` NFO at `<video stem>.nfo` beside the file plus Plex's
+   documented per-file local artwork: `<video stem>.jpg` (poster) and `<video stem>-fanart.jpg` (background).
+   Inline-placed files keep the Kodi `<musicvideo>` NFO unchanged.
+2. In Plex, edit the Music Videos library → **Advanced → Agent → Plex NFO Movie** (requires Plex Media Server
+   1.43.1 or newer), then refresh the section once.
+3. Rewrite the existing library once with the backfill command — it is idempotent and needs no re-download:
+
+   ```bash
+   docker exec vibarr python -m vibarr.cli nfo-refresh
+   ```
+
+   It prints one JSON summary line:
+   `{"checked": 42, "written": 42, "unchanged": 0, "missing": 0, "skipped_outside": 0}`. A second run reports
+   `written: 0`. It never re-downloads, never touches the media (or audio) files, refuses any path outside
+   `VIBARR_MUSICVIDEOS_DIR` (counted as `skipped_outside`) and runs without a job row.
+4. Optionally set `VIBARR_PLEX_VIDEO_SECTION_ID` to the Music Videos section's id and the existing refresh flow
+   also scans that section after a batch that placed videos (same hourly debounce; failures land in the existing
+   Plex banner and events).
+
+`VIBARR_WRITE_NFO=false` skips the sidecars **at download time** (unchanged behaviour); `nfo-refresh` still writes
+them, because it is an explicit request from you. Full detail, mapping table and limitations:
+[`docs/plex-integration.md`](docs/plex-integration.md) §5.
 
 ---
 

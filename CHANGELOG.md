@@ -3,6 +3,28 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] — 2026-12-19
+
+### Added
+
+- Plex metadata for the Music Videos library: new `VIBARR_NFO_PROFILE` (`kodi` default | `plex`). With `plex`, every
+  video stored under `VIBARR_MUSICVIDEOS_DIR` gets a Kodi `<movie>`-schema `<stem>.nfo` (title/originaltitle/plot/
+  premiered/year/genre/studio/director, `<set><name>` = artist, `<uniqueid type="vibarr">` = the YouTube id) and Plex's
+  documented per-file local artwork (`<stem>.jpg` poster, `<stem>-fanart.jpg` background). Inline-placed files keep the
+  Kodi `<musicvideo>` NFO. Plex's first-party **Plex NFO Movie** agent (`tv.plex.agents.nfo.movie`, PMS ≥ 1.43.1) reads
+  the sidecars once selected for the library.
+- `python -m vibarr.cli nfo-refresh`: idempotent backfill that rewrites NFO + artwork for obtained videos in the
+  music-videos share (JSON summary: checked/written/unchanged/missing/skipped_outside); never re-downloads, never touches
+  media files, refuses paths outside the share.
+- Optional `VIBARR_PLEX_VIDEO_SECTION_ID`: after a batch that placed videos, the existing Plex refresh flow also scans
+  that section (same debounce window; failures land in the existing Plex banner/events and metrics).
+
+### Notes
+
+- `<year>` is written alongside `<premiered>`; Plex's documented movie tag table lists only `<premiered>`.
+- The artist appears as a Plex collection only when the library's automatic-collection setting is enabled.
+- Plex has no music-video NFO support; `tv.plex.agents.nfo.music` covers artist/album NFO only.
+
 ## [0.4.0] — 2026-12-19
 
 ### Added
@@ -145,6 +167,7 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.5.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.5.0
 [0.4.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.4.0
 [0.3.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.3.0
 [0.2.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.2.0

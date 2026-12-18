@@ -96,6 +96,7 @@ both call the same function.
 | Inline video ignored | file is not beside a track of that artist, or the prefix is not the exact track stem | check the filename against the track's; relink if the track changed |
 | `artist_not_in_plex` in the refresh event | the artist is not in the Plex library yet | add/scan the artist in Plex; Vibarr cannot refresh an artist Plex does not know |
 | `no_artist_directory` in the refresh event | no path Vibarr could name for the partial scan | falls back to one library-wide scan per hour — expected in a pure global-mode layout |
+| Music Videos library shows no metadata | the library's agent is not Plex NFO Movie, or the sidecars were written with the `kodi` profile | set `VIBARR_NFO_PROFILE=plex`, run `python -m vibarr.cli nfo-refresh`, then select **Plex NFO Movie** for the library in Plex (Advanced → Agent) and refresh the section (`docs/plex-integration.md` §5) |
 
 Plex's own client evidence (the video present with the right title, and direct play) has to be checked in Plex or
 on a client; the API cannot prove playback. `docs/plex-integration.md` §4 has the checks.

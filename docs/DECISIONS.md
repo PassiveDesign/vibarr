@@ -248,3 +248,36 @@ were open, what was decided, and what it costs. The three decisions the brief se
     before it is marked `dead`; once dead and the video `failed`, only an explicit Retry restarts it. `failure_count`
     counts the failed attempts; a successful download clears `error_class`, `error_message`, `failed_at`, `ignored_at` and
     resets `failure_count` to 0.
+
+
+---
+
+## Plex metadata
+
+44. **The Music Videos library gets its metadata from Plex's first-party NFO Movie agent, not a plugin.** With
+    `VIBARR_NFO_PROFILE=plex`, files stored under `VIBARR_MUSICVIDEOS_DIR` (global/symlink layout) receive a Kodi-valid
+    `<movie>` NFO at the existing `<stem>.nfo` path plus Plex's documented per-file artwork names; inline files keep the
+    `<musicvideo>` NFO unchanged (owner decision 2B). No custom agent/scanner bundle, no Plex writes: the owner selects
+    **Plex NFO Movie** for the library once (PMS ≥ 1.43.1) and refreshes (research findings §1.1–§1.2).
+45. **Mapping notes that differ from a naive reading of Kodi.** `<title>` is the song title, `<originaltitle>` the raw
+    upload title, `<premiered>` and `<year>` are both written (Plex's documented movie tag table names `<premiered>` only —
+    findings §1.3), `<genre>` is the content-type genre plus "Music Video", `<set><name>` is the artist (a Plex collection
+    only when the library's automatic-collection setting allows it — findings §1.5), and the single
+    `<uniqueid type="vibarr" default="true">` carries the YouTube video id: Plex builds its GUID as
+    `tv.plex.agents.nfo.movie://movie/vibarr_<video_id>` from the documented `type`+value rule (findings §1.4). No second
+    uniqueid is written because the research found no Plex-recognised type for YouTube ids; whether Plex matches on a custom
+    type is a live check for the owner (OQ3). Empty elements are omitted rather than written blank.
+46. **Artwork uses Plex's stem-keyed shared-folder names and deletes nothing.** `<stem>.jpg` (poster) and
+    `<stem>-fanart.jpg` (background) are the documented per-file selectors for several videos in one artist folder
+    (findings §2.2); `<stem>-thumb.jpg` is a Kodi name and folder-level `poster.jpg`/`fanart.jpg` are documented only for
+    per-movie folders (findings §2.5), so the plex profile writes neither. Files written by earlier releases are left in
+    place — ownership is ambiguous and deletion is opt-in in this codebase — and the docs tell the owner to delete a folder
+    `poster.jpg` if Plex shows it for every item (OQ5).
+47. **`nfo-refresh` backfills the share, idempotently and without the network.** It rewrites sidecars only for obtained
+    videos whose recorded path is inside `VIBARR_MUSICVIDEOS_DIR` (paths outside it are counted as `skipped_outside` and
+    refused), compares bytes before writing so a second run reports `written: 0`, never touches media, audio or `.info.json`
+    files, makes no IMVDb lookup, ignores `VIBARR_WRITE_NFO`, and prints one JSON summary line
+    (`checked/written/unchanged/missing/skipped_outside`). It runs as a maintenance command with no job row (like `migrate`
+    and `upgrade-ytdlp`), so no `job.type` migration is needed. The optional section refresh
+    (`VIBARR_PLEX_VIDEO_SECTION_ID`) is one section-level scan per `VIBARR_PLEX_REFRESH_LIBRARY_DEBOUNCE_S` window, recorded
+    as a normal `plex_refresh` event so the existing banner and counters cover it.

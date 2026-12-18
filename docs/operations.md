@@ -16,7 +16,10 @@ scheduled jobs.
 | after each batch | at most four notifications | `notify` |
 
 The CLI runs the same code by hand: `sync-artists`, `resolve-channels`, `discover`, `sweep`, `upgrade-ytdlp`,
-`migrate`, `version`. Useful for a first run and for debugging, since each prints one JSON line.
+`nfo-refresh`, `migrate`, `version`. Useful for a first run and for debugging, since each prints one JSON line.
+`nfo-refresh` rewrites the NFO + artwork sidecars for obtained videos in the music-videos share with the configured
+`VIBARR_NFO_PROFILE` and prints `{"checked", "written", "unchanged", "missing", "skipped_outside"}`; it is
+idempotent (a second run reports `written: 0`), never touches media or audio files and ignores `VIBARR_WRITE_NFO`.
 
 Pause without stopping the container: **/ui/jobs → Pause** (or `POST /api/queue/pause`). In-flight downloads
 finish; nothing new is claimed. A `SIGTERM` (container stop) drains for `VIBARR_DRAIN_TIMEOUT_S` (default 300 s),

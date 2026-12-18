@@ -144,10 +144,122 @@ python scripts/check_faststart.py file.mp4                                      
 
 - **Wrong title or no album.** The NFO is beside the file (`<stem>.nfo`); check it carries title/album/year.
   Plex prefers embedded tags and the NFO for local assets — if your server is set to "prefer local metadata"
-  vs "Plex Music" the result can differ.
+  vs "Plex Music" the result can differ. For a Movies-type **Music Videos** library read by Plex's **Plex NFO
+  Movie** agent, see §5 below.
 - **Video shows as a separate "movie".** The token is missing or the file is not inside the music library tree
   Plex scans. Inline mode requires the file to sit in a directory that already contains a track by that artist.
 - **Inline video ignored.** The prefix must be the *exact* track filename stem. If Lidarr renamed tracks after
   the video was placed, relink or re-place the video.
 - **Global mode, nothing at all.** Plex's global music video path is unset — that setting must point at the
   music-video share before the folder is scanned at all.
+
+---
+
+## 5. Plex metadata for the Music Videos library (Plex NFO Movie)
+
+A Movies-type library pointed at the music-videos share — the **Music Videos** library — can take its metadata
+from Plex's first-party **Plex NFO Movie** agent (`tv.plex.agents.nfo.movie`). Vibarr writes the sidecars it
+reads; no plugin, custom agent or scanner bundle is involved, and Vibarr never writes to Plex beyond the two
+refresh calls in §3 plus the optional section scan below.
+
+### The sidecar set
+
+With `VIBARR_NFO_PROFILE=plex`, every obtained video stored under `VIBARR_MUSICVIDEOS_DIR` (global and symlink
+placements) gets three files beside it:
+
+| File | What it is |
+|---|---|
+| `<video stem>.nfo` | a Kodi-valid `<movie>` document (the exact-filename form Plex documents: *match the exact filename of the movie file*) |
+| `<video stem>.jpg` | the poster — Plex's documented shared-folder per-file name |
+| `<video stem>-fanart.jpg` | the background — the same image |
+
+`<thumb>` and `<fanart>` inside an NFO are read by Plex as **URLs only**; local images are picked up through
+Plex's own local-asset naming (`findings §2.4`), which is why the artwork files above use the stem-keyed names
+from Plex's *Local Media Assets – Movies* article (`findings §2.2`). The `kodi` profile (the default) is
+unchanged: `<stem>.nfo` with a `<musicvideo>` root, `<stem>-thumb.jpg`, and — only in Vibarr-owned global artist
+folders — `poster.jpg` / `fanart.jpg`. Inline-placed files always keep the `kodi` profile.
+
+**Nothing is ever deleted** by either profile or by the backfill. A folder-level `poster.jpg`/`fanart.jpg`
+written by an earlier release stays where it is (see Limitations).
+
+### The mapping
+
+Built by the same metadata assembler as the Kodi `<musicvideo>` NFO (`download.assemble_metadata`), so both
+profiles agree on every field. Empty values are omitted rather than written blank; every text node is XML-escaped.
+
+| `<movie>` element | Source |
+|---|---|
+| `<title>` | the song title (falling back to the raw upload title) |
+| `<originaltitle>` | the raw upload title |
+| `<plot>` | the cleaned upload summary (URLs, hashtags and credit lines stripped) |
+| `<premiered>` | the release date, `YYYY-MM-DD` |
+| `<year>` | the release year |
+| `<genre>` | the content-type genre (e.g. `Live`) plus `Music Video`; just `Music Video` for a music video |
+| `<studio>` | the album label, when known |
+| `<director>` | the IMVDb director, when known |
+| `<set><name>` | the artist name — reads as a Plex **collection** |
+| `<uniqueid type="vibarr" default="true">` | the YouTube video id (the only uniqueid) |
+
+No second `<uniqueid>`, no `<thumb>`/`<fanart>`, no provenance tags in this profile. The research found no
+Plex-recognised identifier type for YouTube ids, so `type="vibarr"` is the documented `type`+value rule Plex
+uses to build its GUID (`tv.plex.agents.nfo.movie://movie/vibarr_<video_id>`; `findings §1.4`).
+
+### The owner's manual step
+
+1. In Plex: the **Music Videos** library → **Manage → Advanced → Agent → Plex NFO Movie**
+   (`tv.plex.agents.nfo.movie`). Requires Plex Media Server **1.43.1** or newer.
+2. Refresh the section once — **Settings → Refresh Plex now** (`POST /api/plex/refresh`), Plex's own refresh,
+   or the given `VIBARR_PLEX_VIDEO_SECTION_ID` (below).
+3. To rewrite files already on disk, run the backfill once (see below). Re-downloading is never needed.
+
+### Optional section refresh
+
+`VIBARR_PLEX_VIDEO_SECTION_ID` (default `0` = off) names the Music Videos section. When set — and
+`VIBARR_PLEX_REFRESH=auto` with the Plex URL and token present — the existing post-batch flow also issues one
+**section-level** `refresh` for that section (no `path`), debounced with the same hourly library window as the
+other library-wide Plex work. Failures are recorded as normal `plex_refresh` events (artist `video_section`) so
+the existing `/ui/settings` banner and metrics cover them unchanged. `GET /api/plex/status` reports
+`video_section_id` and `video_section_enabled`.
+
+### The backfill command
+
+```bash
+docker exec vibarr python -m vibarr.cli nfo-refresh
+```
+
+Reads the obtained videos from the database, rewrites NFO + artwork for the ones whose recorded path is inside
+`VIBARR_MUSICVIDEOS_DIR` with the configured profile, and prints one JSON summary line:
+
+```json
+{"checked": 42, "written": 42, "unchanged": 0, "missing": 0, "skipped_outside": 0}
+```
+
+- **Idempotent:** files whose bytes already match are not rewritten, so a second run reports `written: 0`.
+- **Contained:** a path outside `VIBARR_MUSICVIDEOS_DIR` is refused before any read or write and counted as
+  `skipped_outside`; a recorded file that is no longer on disk is counted as `missing` and skipped.
+- **Hands off:** never re-downloads, never touches the video or audio files, makes no IMVDb lookup (so a
+  backfilled NFO has no `<director>` unless the file was downloaded with IMVDb enabled), and needs no network.
+- **`VIBARR_WRITE_NFO=false`** only skips sidecars at download time; `nfo-refresh` writes them anyway — it is an
+  explicit operator request. No job row is created (like `migrate` and `upgrade-ytdlp`).
+
+### Limitations
+
+- **`<year>` is written, but Plex's documented movie tag list names only `<premiered>`** (`findings §1.3`); the
+  date is always written when known, which is what Plex reads.
+- **The artist is a collection, not part of the title.** `<set><name>` appears as a Plex collection only when the
+  library's automatic-collection setting allows it (*Advanced → Minimum automatic collection size* must be set;
+  `findings §1.5`). That is a Plex-side setting and Vibarr does not change it.
+- **Only global/symlink-layout videos get the `<movie>` profile.** Inline videos keep the Kodi `<musicvideo>` NFO
+  and stay Music-library extras (owner decision 2B); the Music Videos library covers `VIBARR_MUSICVIDEOS_DIR`.
+- **Plex has no music-video NFO support.** `tv.plex.agents.nfo.music` covers artist and album NFO only (from
+  1.43.5) and no source documents a `<musicvideo>` NFO (`findings §3`). Vibarr does not depend on it.
+- **`uniqueid type="vibarr"` is unverified live.** Plex builds its GUID from `type`+value and documents no
+  whitelist, but no public example shows a custom type matching an item. If Plex leaves items unmatched, that is
+  the first thing to check with the owner (`findings §1.4`, §6 OQ3).
+- **A folder-level `poster.jpg` / `fanart.jpg` from an earlier release** is not a per-video selector in a shared
+  artist folder (`findings §2.3/§2.5`). Delete it by hand if Plex shows one poster for every item.
+- **The local-assets switch may matter.** Plex documents *Use local Assets* for the Plex Movie agent; whether
+  the built-in NFO agent needs it is not stated (`findings §2.4`, §6 OQ6). If posters do not appear, check that
+  setting first.
+- **The poster is the 16:9 upload thumbnail** named `<stem>.jpg`; Plex may crop it.
+- **Nothing is deleted.** Files written by earlier releases stay in place; `nfo-refresh` never removes anything.
