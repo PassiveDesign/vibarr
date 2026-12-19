@@ -80,12 +80,19 @@ def test_global_and_symlink_plans(
     entry = download.dry_run(settings, conn)[0]
     global_plan = entry.plans["global"]
     assert global_plan.absolute_path == str(
-        settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+        settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
     )
+    assert global_plan.filename == "Artist One - Song One.mp4"
+    assert global_plan.token == ""
     symlink_plan = entry.plans["symlink"]
     assert symlink_plan.directory == str(settings.musicvideos_dir / "Artist One")
+    assert symlink_plan.filename == "Artist One - Song One.mp4"
+    assert symlink_plan.token == ""
     assert symlink_plan.link_path is not None
     assert symlink_plan.link_path.startswith(str(settings.music_dir / "Artist One"))
+    assert Path(symlink_plan.link_path).name == (
+        "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    )
 
 
 def test_unlinked_video_previews_the_global_fallback(tmp_path: Path) -> None:
@@ -98,8 +105,9 @@ def test_unlinked_video_previews_the_global_fallback(tmp_path: Path) -> None:
     assert inline.unlinked is True
     assert inline.fallback_reason == "no_track"
     assert inline.absolute_path == str(
-        settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+        settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
     )
+    assert inline.token == ""
 
 
 def test_placed_videos_are_not_previewed(
@@ -125,6 +133,8 @@ def test_dry_run_endpoint_is_artist_scoped(library: tuple[Settings, sqlite3.Conn
     video = body["videos"][0]
     assert video["track_match"] is True
     assert video["plans"]["inline"]["filename"].endswith("-video.mp4")
+    assert video["plans"]["global"]["filename"] == "Artist One - Song One.mp4"
+    assert video["plans"]["global"]["token"] == ""
     assert missing.status_code == 404
     conn.close()
 

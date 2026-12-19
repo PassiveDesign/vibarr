@@ -540,9 +540,7 @@ def test_missing_track_file_falls_back_to_the_global_layout(
     seed_library(conn, settings, create_track_file=False)
     outcome = download.download_video(settings, conn, VIDEO_ID)
     assert outcome.outcome == "new"
-    assert outcome.path == (
-        settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
-    )
+    assert outcome.path == (settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4")
     fallback = events(conn, "placement_fallback")
     assert len(fallback) == 1
     body = payload(fallback[0])
@@ -574,9 +572,10 @@ def test_global_mode_names_the_file_artist_song(tmp_path: Path) -> None:
     conn = connect(settings)
     seed_library(conn, settings)
     outcome = download.download_video(settings, conn, VIDEO_ID)
-    assert outcome.path == (
-        settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
-    )
+    assert outcome.path == (settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4")
+    body = payload(events(conn, "file_placed")[0])
+    assert body["token"] == ""
+    assert str(body["final_path"]).endswith("Artist One - Song One.mp4")
     # Global mode owns the artist folder, so the folder art is allowed there.
     assert (settings.musicvideos_dir / "Artist One" / "poster.jpg").is_file()
     assert (settings.musicvideos_dir / "Artist One" / "fanart.jpg").is_file()
@@ -588,13 +587,14 @@ def test_symlink_mode_stores_once_and_links_inline(tmp_path: Path) -> None:
     conn = connect(settings)
     seed_library(conn, settings)
     outcome = download.download_video(settings, conn, VIDEO_ID)
-    stored = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    stored = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
     link = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
     assert outcome.path == stored
     assert stored.is_file()
     assert link.is_symlink()
     assert link.resolve() == stored.resolve()
     assert len(events(conn, "symlink_created")) == 1
+    assert payload(events(conn, "file_placed")[0])["token"] == ""
     conn.close()
 
 
@@ -1051,7 +1051,7 @@ def test_global_placement_in_the_plex_profile_writes_a_movie_nfo_and_plex_art(
     conn = connect(settings)
     seed_library(conn, settings)
     outcome = download.download_video(settings, conn, VIDEO_ID)
-    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
     assert outcome.path == target
 
     nfo_text = target.with_suffix(".nfo").read_text(encoding="utf-8")
@@ -1063,6 +1063,7 @@ def test_global_placement_in_the_plex_profile_writes_a_movie_nfo_and_plex_art(
 
     assert target.with_suffix(".jpg").is_file()
     assert target.with_name(f"{target.stem}-fanart.jpg").is_file()
+    assert not target.with_name("Artist One - Song One-video.nfo").exists()
     assert not target.with_name(f"{target.stem}-thumb.jpg").exists()
     assert not (target.parent / "poster.jpg").exists()
     assert not (target.parent / "fanart.jpg").exists()
@@ -1076,7 +1077,7 @@ def test_symlink_placement_in_the_plex_profile_writes_the_movie_nfo_at_the_share
     conn = connect(settings)
     seed_library(conn, settings)
     outcome = download.download_video(settings, conn, VIDEO_ID)
-    stored = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    stored = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
     link = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
     assert outcome.path == stored
     assert link.is_symlink()
@@ -1108,7 +1109,7 @@ def test_kodi_profile_is_still_the_default_for_global_files(tmp_path: Path) -> N
     conn = connect(settings)
     seed_library(conn, settings)
     outcome = download.download_video(settings, conn, VIDEO_ID)
-    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
     assert outcome.path == target
     assert ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8")).tag == (
         "musicvideo"
@@ -1116,6 +1117,61 @@ def test_kodi_profile_is_still_the_default_for_global_files(tmp_path: Path) -> N
     assert target.with_name(f"{target.stem}-thumb.jpg").is_file()
     assert (target.parent / "poster.jpg").is_file()
     assert (target.parent / "fanart.jpg").is_file()
+    conn.close()
+
+
+def test_share_name_collision_overwrites_and_reports_changed_without_a_counter(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID, song_title="Song One")
+    seed_library(
+        conn,
+        settings,
+        video_id=SECOND_ID,
+        song_title="Song One",
+        track_filename="Artist One - Album One - 02 - Song One.flac",
+    )
+    first = download.download_video(settings, conn, VIDEO_ID)
+    second = download.download_video(settings, conn, SECOND_ID)
+    assert first.outcome == "new"
+    assert second.outcome == "changed"
+
+    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
+    rows = conn.execute("SELECT video_id, path FROM video ORDER BY video_id").fetchall()
+    assert [(str(row["video_id"]), str(row["path"])) for row in rows] == [
+        (VIDEO_ID, str(target)),
+        (SECOND_ID, str(target)),
+    ]
+    assert list((settings.musicvideos_dir / "Artist One").glob("*.mp4")) == [target]
+    placed = events(conn, "file_placed")
+    assert len(placed) == 2
+    body = payload(placed[1])
+    assert body["replaced_existing"] is True
+    assert body["token"] == ""
+    assert str(body["final_path"]).endswith("Artist One - Song One.mp4")
+    conn.close()
+
+
+def test_global_placement_of_a_live_video_is_named_plain_and_keeps_the_type_in_the_nfo(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex")
+    conn = connect(settings)
+    seed_library(conn, settings, content_type="live")
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
+    assert outcome.path == target
+    assert not target.with_name("Artist One - Song One-live.mp4").exists()
+    assert not target.with_name("Artist One - Song One-video.mp4").exists()
+    document = ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8"))
+    assert document.tag == "movie"
+    genres = [node.text for node in document.findall("genre")]
+    assert "Live" in genres
+    assert "Music Video" in genres
+    assert target.with_suffix(".jpg").is_file()
+    assert target.with_name(f"{target.stem}-fanart.jpg").is_file()
     conn.close()
 
 

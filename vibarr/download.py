@@ -718,6 +718,9 @@ def dry_run(
     This is the safety surface: it runs the *same* :func:`resolve_target` the writer runs,
     with the mode forced, so a preview can never disagree with a placement.  It touches no
     file — :func:`resolve_target` only reads paths and permissions.
+
+    ``token`` is the trailing token the plan's filename carries: ``""`` for the tokenless
+    music-videos share, the content-type token for inline names.
     """
     entries: list[DryRunEntry] = []
     for video in downloadable_videos(conn, artist_ids=artist_ids, limit=limit):
@@ -729,7 +732,11 @@ def dry_run(
                 directory=str(plan.directory),
                 filename=plan.filename,
                 absolute_path=str(plan.directory / plan.filename),
-                token=naming.token_for(video.content_type),
+                token=(
+                    ""
+                    if plan.mode in {"global", "symlink"}
+                    else naming.token_for(video.content_type)
+                ),
                 unlinked=plan.unlinked,
                 fallback_reason=plan.fallback_reason,
                 link_path=str(plan.link_path) if plan.link_path is not None else None,
@@ -1040,7 +1047,9 @@ def record_placement(
             else None,
             "song_title": video.song,
             "content_type": video.content_type,
-            "token": naming.token_for(video.content_type),
+            "token": (
+                "" if plan.mode in {"global", "symlink"} else naming.token_for(video.content_type)
+            ),
             "final_path": str(target),
             "link_path": str(plan.link_path) if plan.link_path else None,
             "fallback_reason": plan.fallback_reason,

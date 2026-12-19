@@ -1,14 +1,21 @@
 """Plex-legal file naming — one sanitiser, one token map, every storage mode (plan §0.7).
 
-Everything that ends up in a Plex library filename passes through :func:`sanitise`, and the
-Plex content-type token is emitted **explicitly** on every file, mapped 1:1 from the app's
-content types.  Inline names reuse the exact track filename Lidarr reported — never a value
-re-derived from a rename template — so a video lands beside its audio file with the same
-prefix (``Artist - Album - 01 - Title`` + `` - Title-video.mp4``).
+Everything that ends up in a Plex library filename passes through :func:`sanitise`.  The
+Plex content-type token is emitted **explicitly** on every *inline* file, mapped 1:1 from
+the app's content types; inline names reuse the exact track filename Lidarr reported —
+never a value re-derived from a rename template — so a video lands beside its audio file
+with the same prefix (``Artist - Album - 01 - Title`` + `` - Title-video.mp4``).
+
+Files stored in the **music-videos share** (global mode and the stored file in symlink
+mode) carry **no type token** at all: ``<Artist> - <Song>.mp4``.  A Movies-type Plex
+library (e.g. the Plex NFO Movie agent) treats a trailing music-video type token such as
+``-video`` as a local-extra suffix, so the file would be attached as an extra or dropped
+instead of indexed as a library item; the content type lives in the NFO and tags.
 
 The 200-character cap truncates **only** the descriptive portion (the cleaned song title):
-the track prefix and the type token are never truncated, because both are load-bearing —
-one for Plex's track association, one for the content-type contract.
+the track prefix and (inline) the type token are never truncated, because both are
+load-bearing — one for Plex's track association, one for the content-type contract.  A
+share name has no token, so its cap is measured without one.
 """
 
 from __future__ import annotations
@@ -25,7 +32,9 @@ FORBIDDEN_CHARS: Final[str] = '/:*?"<>|'
 #: Hard cap on a generated filename, measured before the ``.mp4`` extension (plan §0.7).
 MAX_FILENAME_CHARS: Final[int] = 200
 
-#: ``content_type`` → Plex filename token.  One-to-one, always written (plan §0.7 table).
+#: ``content_type`` → Plex filename token.  One-to-one, used by inline names; the
+#: music-videos share omits every token (Plex movie libraries treat a trailing type token
+#: as a local-extra suffix).
 CONTENT_TOKENS: Final[dict[str, str]] = {
     "music_video": "-video",
     "live": "-live",
@@ -34,6 +43,10 @@ CONTENT_TOKENS: Final[dict[str, str]] = {
     "interview": "-interview",
     "behind_the_scenes": "-behindthescenes",
 }
+
+#: Every Plex music-video type token, longest first — stripped from old share names by the
+#: upgrade command.
+SHARE_TOKENS: Final[tuple[str, ...]] = tuple(sorted(CONTENT_TOKENS.values(), key=len, reverse=True))
 
 #: Separator between the track prefix / artist and the descriptive title.
 SEP: Final[str] = " - "
@@ -100,12 +113,12 @@ def _cap(prefix: str, descriptive: str, token: str) -> str:
 
 
 def global_filename(artist_name: str, song_title: str, content_type: ContentType) -> str:
-    """``<Artist> - <Song><token>.mp4`` — the global layout's name."""
-    token = token_for(content_type)
+    """``<Artist> - <Song>.mp4`` — the music-videos-share name (no Plex type token)."""
+    token_for(content_type)  # unknown content types stay a programming error
     artist = sanitise(artist_name) or "Unknown Artist"
     descriptive = sanitise(song_title) or "Untitled"
-    capped = _cap(artist, descriptive, token)
-    return f"{artist}{SEP}{capped}{token}.mp4"
+    capped = _cap(artist, descriptive, "")
+    return f"{artist}{SEP}{capped}.mp4"
 
 
 def inline_filename(prefix: str, song_title: str, content_type: ContentType) -> str:
@@ -126,11 +139,28 @@ def build_filename(
     """Filename for ``mode``; ``track_filename`` is the exact imported basename or ``None``.
 
     ``inline`` and ``symlink`` use the track prefix when a track is linked; without one they
-    fall back to the global name (the caller records ``status='unlinked'`` and an event).
+    fall back to the tokenless share name (the caller records ``status='unlinked'`` and an
+    event).
     """
     if mode in {"inline", "symlink"} and track_filename:
         return inline_filename(track_prefix(track_filename), song_title, content_type)
     return global_filename(artist_name, song_title, content_type)
+
+
+def trailing_share_token(stem: str) -> str | None:
+    """The trailing Plex music-video type token on a share stem (case-sensitive), or ``None``."""
+    for token in SHARE_TOKENS:
+        if stem.endswith(token):
+            return token
+    return None
+
+
+def strip_share_token(stem: str) -> str:
+    """``stem`` without its trailing Plex music-video type token; unchanged when there is none."""
+    token = trailing_share_token(stem)
+    if token is None:
+        return stem
+    return stem[: -len(token)].rstrip()
 
 
 def content_types() -> tuple[str, ...]:
