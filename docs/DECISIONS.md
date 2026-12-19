@@ -61,7 +61,9 @@ were open, what was decided, and what it costs. The three decisions the brief se
     relink.
 
 11. **The 200-character cap truncates only the descriptive part.** The track prefix and the type token are
-    load-bearing (one for Plex's association, one for the content-type contract), so they are never cut.
+    load-bearing (one for Plex's association, one for the content-type contract), so they are never cut. Since
+    v0.6.0 the music-videos share omits the token entirely (the cap is measured without it); inline names still
+    never truncate it — see 48.
 
 12. **Unmatched videos are placed in the global layout and marked `unlinked`.** Skipping them would lose them;
     guessing a track would misname them. A human relink moves the file inline afterwards, under the same atomic
@@ -281,3 +283,27 @@ were open, what was decided, and what it costs. The three decisions the brief se
     and `upgrade-ytdlp`), so no `job.type` migration is needed. The optional section refresh
     (`VIBARR_PLEX_VIDEO_SECTION_ID`) is one section-level scan per `VIBARR_PLEX_REFRESH_LIBRARY_DEBOUNCE_S` window, recorded
     as a normal `plex_refresh` event so the existing banner and counters cover it.
+48. **Music-videos-share filenames carry no Plex type token; inline names keep it.** Plex's Movies-type scanner
+    treats a trailing music-video type token as a local-extra suffix, so a `…-video.mp4` in a Movies-type Music
+    Videos library is attached as an extra of a main movie or not indexed at all (forum evidence S8/S9 —
+    findings §V4-1.3 — plus the v0.5.0→v0.6.0 diagnosis's live tests 1–4; note Plex's *Local Files for Movie
+    Trailers and Extras* lists eight movie extra suffixes and does **not** name `-video`, while *Adding Local
+    Artist and Music Videos* lists the six music-video type tokens, defaults the omitted token to `-video`, and its
+    own global-folder examples are tokenless — findings §V4-1.1–§V4-1.2). Chosen format: `<Artist> - <Song>.<ext>`
+    for every file under `VIBARR_MUSICVIDEOS_DIR` (global mode and the stored file in symlink mode), built by
+    `naming.global_filename` with no token for every content type — the content type is carried in the NFO
+    (`<genre>`, `<originaltitle>`) and the embedded tags only; a share filename never uses `-video` or any Movies
+    local-extra suffix. `sanitise`, the 200-cap (now measured without a token) and placement's
+    overwrite-and-report collision handling are unchanged — `naming.py` still has no version/counter suffix.
+    Inline names and symlink names in album folders are byte-for-byte unchanged and keep their token. The
+    `file_placed` event's `token` and the dry-run plan's `token` are `""` for share placements (the trailing token
+    of the final path/filename). `rename-share` (`vibarr/rename.py`, `python -m vibarr.cli rename-share`) upgrades
+    existing files: it renames obtained rows under the share whose stem ends in any of the six music-video type
+    tokens (case-sensitive) to the tokenless name, renames the same-stem sidecars (`.nfo`, `.jpg`, `-fanart.jpg`,
+    `-thumb.jpg`, `.description`, `.info.json`), updates `video.path`, refuses outside paths (`outside`), counts
+    already-plain names `unchanged`, reports a collision as `conflicts` and leaves file, sidecars and row untouched
+    (never overwrites), leaves a missing video's sidecars alone (`missing`), prints one JSON line
+    (`checked/renamed/unchanged/missing/outside/conflicts`), returns 0 after a completed pass, is idempotent, and
+    runs without a job row or network. Edge cases recorded: a song title that literally ends in a type token is kept
+    as typed by `sanitise` and `rename-share` treats a file whose name equals the canonical share name as unchanged;
+    symlink-mode inline links are not repointed (paths outside the share are never touched).

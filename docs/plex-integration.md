@@ -36,8 +36,18 @@ placed in the global layout and marked `unlinked` instead, and only moves inline
 ### Global — a music-video folder
 
 ```
-<GlobalFolder>/<Artist>/<Artist> - <Descriptive name>-<Type>.mp4
+<GlobalFolder>/<Artist>/<Artist> - <Descriptive name>.mp4
 ```
+
+A trailing Plex music-video type token in a Movies-type library (Plex NFO Movie) is treated as a local-extra
+suffix, so the file is attached as an extra (or not indexed at all) instead of becoming a library item — share
+files omit **every** type token. Inline names keep theirs; the symlink's stored file follows the global shape
+while the link in the album folder keeps the inline name. Evidence (`findings §V4-1.1–§V4-1.3`): Plex's *Adding
+Local Artist and Music Videos* lists the six music-video type tokens, defaults an omitted token to `-video`, and
+its own global-folder examples are tokenless; Plex forum reports (S8/S9) plus the live tests against Plex Media
+Server 1.43.6 show the trailing token being parsed as an extra suffix; Plex's *Local Files for Movie Trailers and
+Extras* lists eight movie-extra suffixes (`-behindthescenes`, `-deleted`, `-featurette`, `-interview`, `-scene`,
+`-short`, `-trailer`, `-other`) and does **not** name `-video` (`findings §V4-1.2`).
 
 Plex's global music-video folder is a **server-wide** setting: *Settings → Server → Extras → "Global music video
 path"*, not a per-library one. Point it at the container's `/musicvideos` share (as Plex sees it) and set
@@ -57,10 +67,13 @@ depends on the server configuration and has **not been verified on every platfor
 
 ## 2. Content-type tokens
 
-The token is written explicitly on every file. Omitting it makes Plex default to `-video`, but Vibarr never
-relies on that.
+The token is written explicitly on every **inline** file. Omitting it makes Plex default to `-video`, but Vibarr
+never relies on that. Share files carry **no** token of any content type — the type lives in the NFO `<genre>` /
+`<originaltitle>` and the embedded tags only — and never use `-video` or any Plex Movies local-extra suffix
+(`-trailer`, `-featurette`, `-interview`, `-behindthescenes`, `-scene`, `-short`, `-deleted`, `-other`;
+`findings §V4-1.2`).
 
-| Vibarr `content_type` | Filename token | Default per artist |
+| Vibarr `content_type` | Inline filename token | Default per artist |
 |---|---|---|
 | `music_video` | `-video` | on |
 | `live` | `-live` | off |
@@ -124,7 +137,7 @@ The token is sent as the `X-Plex-Token` header, never in a URL, so it cannot lea
 
 ## 4. Verifying it worked
 
-1. `ls` the artist directory — the video file is there with the token suffix.
+1. `ls` the artist directory — the video file is there with the type-token suffix inline, without it in the share.
 2. In Plex, open the artist: the video appears under the album it belongs to (inline) or under the artist's
    videos (global), with the song title as its title, the album name and the album year.
 3. Play it on a client. Direct play means no transcoding: H.264 video, AAC audio, MP4 container, `moov` before
@@ -175,9 +188,11 @@ placements) gets three files beside it:
 
 `<thumb>` and `<fanart>` inside an NFO are read by Plex as **URLs only**; local images are picked up through
 Plex's own local-asset naming (`findings §2.4`), which is why the artwork files above use the stem-keyed names
-from Plex's *Local Media Assets – Movies* article (`findings §2.2`). The `kodi` profile (the default) is
-unchanged: `<stem>.nfo` with a `<musicvideo>` root, `<stem>-thumb.jpg`, and — only in Vibarr-owned global artist
-folders — `poster.jpg` / `fanart.jpg`. Inline-placed files always keep the `kodi` profile.
+from Plex's *Local Media Assets – Movies* article (`findings §2.2`). The stems are the tokenless share name
+(`Artist - Title`), so `<stem>.nfo`, `<stem>.jpg` and `<stem>-fanart.jpg` follow `Artist - Title.mp4`. The `kodi`
+profile (the default) is unchanged: `<stem>.nfo` with a `<musicvideo>` root, `<stem>-thumb.jpg`, and — only in
+Vibarr-owned global artist folders — `poster.jpg` / `fanart.jpg`. Inline-placed files always keep the `kodi`
+profile.
 
 **Nothing is ever deleted** by either profile or by the backfill. A folder-level `poster.jpg`/`fanart.jpg`
 written by an earlier release stays where it is (see Limitations).
@@ -242,6 +257,25 @@ Reads the obtained videos from the database, rewrites NFO + artwork for the ones
 - **`VIBARR_WRITE_NFO=false`** only skips sidecars at download time; `nfo-refresh` writes them anyway — it is an
   explicit operator request. No job row is created (like `migrate` and `upgrade-ytdlp`).
 
+### Upgrading share files written before v0.6.0: `rename-share`
+
+v0.5.0 and earlier named share files `Artist - Song-video.mp4`; the tokenless share name is `Artist - Song.mp4`.
+`rename-share` renames the existing obtained files under `VIBARR_MUSICVIDEOS_DIR` whose stem ends in a Plex
+music-video type token (`-video`, `-live`, `-lyrics`, `-concert`, `-interview`, `-behindthescenes`, matched
+case-sensitively) to the tokenless name, renames every same-stem sidecar (`.nfo`, `.jpg`, `-fanart.jpg`,
+`-thumb.jpg`, `.description`, `.info.json`) and updates `video.path`. It prints the same shape of JSON summary as
+`nfo-refresh`, with its own keys:
+
+```bash
+docker exec vibarr python -m vibarr.cli rename-share
+# {"checked": 2, "renamed": 2, "unchanged": 0, "missing": 0, "outside": 0, "conflicts": 0}
+```
+
+Run it **before** `nfo-refresh` on an upgraded library. It never touches media content, refuses paths outside
+`VIBARR_MUSICVIDEOS_DIR` (counted `outside`), reports a target-name collision as `conflicts` and never overwrites
+(file, sidecars and row left untouched), leaves a missing video's sidecars alone (`missing`), counts already-plain
+names `unchanged`, is idempotent (`renamed: 0` on a second run), runs without a job row and makes no network call.
+
 ### Limitations
 
 - **`<year>` is written, but Plex's documented movie tag list names only `<premiered>`** (`findings §1.3`); the
@@ -262,4 +296,10 @@ Reads the obtained videos from the database, rewrites NFO + artwork for the ones
   the built-in NFO agent needs it is not stated (`findings §2.4`, §6 OQ6). If posters do not appear, check that
   setting first.
 - **The poster is the 16:9 upload thumbnail** named `<stem>.jpg`; Plex may crop it.
+- **Share filenames carry no type token; a literal song title ending in one is kept as typed.** `sanitise` is
+  unchanged and preserves `-`, so a title that literally ends in `-video` (or another type token) produces a share
+  name ending in it; `rename-share` treats a file whose name already equals the canonical share name as
+  `unchanged`.
+- **`rename-share` renames only files inside `VIBARR_MUSICVIDEOS_DIR`.** It does not repoint symlink-mode links in
+  album folders (relink or re-place those), and the rename is one-way: there is no reverse command.
 - **Nothing is deleted.** Files written by earlier releases stay in place; `nfo-refresh` never removes anything.

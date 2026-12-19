@@ -74,8 +74,8 @@ dead again — that is deliberate, so a permanently broken video cannot loop.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Two `-video.mp4` names differ from what you expected | the track is `unlinked` and the video used the global name | relink it in `/ui/videos`; the file moves under the atomic rule and both paths are logged |
-| Name is truncated | 200-character cap: only the descriptive part is cut, the track prefix and token never are | nothing to fix |
+| Two filenames differ from what you expected | the inline name keeps the type token while the share name has none (`Artist - Title-video.mp4` inline vs `Artist - Title.mp4` in the share); the track may also be `unlinked` and using the global name | relink it in `/ui/videos`; the file moves under the atomic rule and both paths are logged |
+| Name is truncated | 200-character cap: only the descriptive part is cut, the track prefix (and, inline, the type token) are never cut | nothing to fix |
 | Non-ASCII characters mangled | `sanitise()` strips only the seven Windows-reserved characters (`/ : * ? " < >` and the pipe) and collapses whitespace; the rest is preserved | check the filesystem encoding of the share |
 | A video is nested under the wrong album | the matched track belongs to a different album | relink to the right track |
 
@@ -92,11 +92,11 @@ both call the same function.
 | Banner on `/ui/settings` says Plex refresh is failing | the scan or the item refresh raised | check `VIBARR_PLEX_URL`/`VIBARR_PLEX_TOKEN`, then **Settings → Refresh Plex now** |
 | Nothing refreshed at all | `VIBARR_PLEX_REFRESH=never` or URL/token missing | set them; `auto` is the default |
 | Refresh runs but the video does not appear | often metadata caching: Plex has not rescanned that artist yet | wait for the debounce (10 min), or refresh the artist's metadata in Plex by hand |
-| Videos do not appear in global mode | Plex's *Global music video path* is unset | set it in Plex → Settings → Server → Extras |
+| Videos do not appear in global mode | Plex's *Global music video path* is unset | set it in Plex → Settings → Server → Extras (and if files from v0.5.0 still end in `-video`, run `python -m vibarr.cli rename-share`) |
 | Inline video ignored | file is not beside a track of that artist, or the prefix is not the exact track stem | check the filename against the track's; relink if the track changed |
 | `artist_not_in_plex` in the refresh event | the artist is not in the Plex library yet | add/scan the artist in Plex; Vibarr cannot refresh an artist Plex does not know |
 | `no_artist_directory` in the refresh event | no path Vibarr could name for the partial scan | falls back to one library-wide scan per hour — expected in a pure global-mode layout |
-| Music Videos library shows no metadata | the library's agent is not Plex NFO Movie, or the sidecars were written with the `kodi` profile | set `VIBARR_NFO_PROFILE=plex`, run `python -m vibarr.cli nfo-refresh`, then select **Plex NFO Movie** for the library in Plex (Advanced → Agent) and refresh the section (`docs/plex-integration.md` §5) |
+| Music Videos library shows no metadata | the library's agent is not Plex NFO Movie, or the sidecars were written with the `kodi` profile | for files created before v0.6.0 run `python -m vibarr.cli rename-share` first, then `python -m vibarr.cli nfo-refresh` (with `VIBARR_NFO_PROFILE=plex`), then select **Plex NFO Movie** for the library in Plex (Advanced → Agent) and refresh the section (`docs/plex-integration.md` §5) |
 
 Plex's own client evidence (the video present with the right title, and direct play) has to be checked in Plex or
 on a client; the API cannot prove playback. `docs/plex-integration.md` §4 has the checks.

@@ -16,10 +16,17 @@ scheduled jobs.
 | after each batch | at most four notifications | `notify` |
 
 The CLI runs the same code by hand: `sync-artists`, `resolve-channels`, `discover`, `sweep`, `upgrade-ytdlp`,
-`nfo-refresh`, `migrate`, `version`. Useful for a first run and for debugging, since each prints one JSON line.
+`nfo-refresh`, `rename-share`, `migrate`, `version`. Useful for a first run and for debugging, since each prints one JSON line.
 `nfo-refresh` rewrites the NFO + artwork sidecars for obtained videos in the music-videos share with the configured
 `VIBARR_NFO_PROFILE` and prints `{"checked", "written", "unchanged", "missing", "skipped_outside"}`; it is
 idempotent (a second run reports `written: 0`), never touches media or audio files and ignores `VIBARR_WRITE_NFO`.
+`rename-share` moves existing music-videos-share files off the Plex type token (v0.5.0 wrote
+`<Artist> - <Song>-video.mp4`) to the tokenless share name, renames their same-stem sidecars and updates
+`video.path`; it prints `{"checked", "renamed", "unchanged", "missing", "outside", "conflicts"}`, is idempotent
+(`renamed: 0` on a second run), never overwrites (a collision is counted as `conflicts` and both files and the row
+are left untouched), leaves a missing video's sidecars alone, refuses paths outside `VIBARR_MUSICVIDEOS_DIR`
+(`outside`), never touches media content, makes no network call, creates no job row and exits 0 after a completed
+pass.
 
 Pause without stopping the container: **/ui/jobs → Pause** (or `POST /api/queue/pause`). In-flight downloads
 finish; nothing new is claimed. A `SIGTERM` (container stop) drains for `VIBARR_DRAIN_TIMEOUT_S` (default 300 s),
@@ -186,6 +193,20 @@ state; the videos themselves are in the music/video shares.
 Upgrading the container: pull the new image and restart. Migrations are forward-only and idempotent, and run at
 start-up. There is no down-migration; a rollback to an older image means restoring `/config` from the backup
 taken before the upgrade.
+
+**Upgrading from v0.5.0 to v0.6.0.** v0.6.0 names music-videos-share files without the Plex type token
+(`Artist - Title.mp4`), so files placed by v0.5.0 need a one-off rename. After pulling and restarting:
+
+```bash
+docker exec vibarr python -m vibarr.cli rename-share            # optional: rename existing share files in place
+docker exec vibarr python -m vibarr.cli nfo-refresh             # optional: rewrite sidecars at the new stems
+```
+
+`rename-share` renames the video, its same-stem sidecars and `video.path`; it never touches media content, leaves a
+colliding target untouched (`conflicts`), and is idempotent. Symlink-mode links in album folders are **not**
+repointed by the command (paths outside `VIBARR_MUSICVIDEOS_DIR` are never touched) — relink or re-place those.
+The rename is one-way: there is no reverse command (renaming files back to `<stem>-video.mp4` and resetting
+`video.path` by hand, then `nfo-refresh`, is the manual rollback). Then refresh the Plex section.
 
 Upgrading yt-dlp without rebuilding the image (YouTube changes often):
 

@@ -13,7 +13,9 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Official only.** YouTube Music `OMV` source, optional IMVDb, channel playlists, then a scored review queue
   for anything uncertain. `UGC`, `ATV` (audio-only) and topic channels are rejected by construction.
 - **Plex-legal files.** `Artist - Album - 01 - Title - Title-video.mp4` beside the track (inline, default) or a
-  global music-video folder — H.264/AAC MP4 with `moov` before `mdat`, so clients direct-play.
+  global music-video folder (`Artist - Title.mp4` — files in the music-videos share carry **no** Plex type token,
+  because a Movies-type Plex library treats a trailing type token as a local-extra suffix) — H.264/AAC MP4 with
+  `moov` before `mdat`, so clients direct-play.
 - **Safe by design.** `.part` + atomic rename for every file, per-decision audit rows, a dry-run page that
   prints the exact target path before anything is written, and no deletion outside directories Vibarr created.
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
@@ -203,11 +205,21 @@ mode guarantees, because the track is what the name is taken from.
 Videos go to the music-video share instead:
 
 ```
-MusicVideos/Artist/Artist - Title-video.mp4
+MusicVideos/Artist/Artist - Title.mp4
 ```
 
 Set **Settings → Server → Extras → Global music video path** to that folder in Plex, and leave `VIBARR_MUSIC_DIR`
 alone. Use this when Lidarr's music share is not writable by the Vibarr user.
+
+The share layout is also the stored file in `symlink` mode. Share files omit every Plex music-video type token
+(`-video`, `-live`, `-lyrics`, `-concert`, `-interview`, `-behindthescenes`) and never use a Movies local-extra
+suffix, because a Movies-type Plex library treats a trailing type token as a local-extra suffix and attaches the
+file as an extra (or drops it) instead of indexing it as a library item — the content type stays in the NFO and
+tags. Inline files and the symlink names in album folders keep `-video`. Provenance: Plex's *Adding Local Artist
+and Music Videos* lists the six tokens, defaults an omitted token to `-video`, and its own global-folder examples
+include tokenless names; Plex's *Local Files for Movie Trailers and Extras* lists eight movie extra suffixes and
+does **not** name `-video`; the trailing-`-video` drop in a movie library is forum-reported and was verified live
+against Plex Media Server 1.43.6 (`findings §V4-1.1–§V4-1.3`).
 
 ### After the first run
 
@@ -230,6 +242,7 @@ sidecars Plex's first-party **Plex NFO Movie** agent reads:
 1. Set `VIBARR_NFO_PROFILE=plex` (default `kodi`). Files stored under `VIBARR_MUSICVIDEOS_DIR` (global and
    symlink placements) then get a Kodi-valid `<movie>` NFO at `<video stem>.nfo` beside the file plus Plex's
    documented per-file local artwork: `<video stem>.jpg` (poster) and `<video stem>-fanart.jpg` (background).
+   `<video stem>` is the tokenless share name (`Artist - Title.mp4`), so the sidecars follow `Artist - Title.*`.
    Inline-placed files keep the Kodi `<musicvideo>` NFO unchanged.
 2. In Plex, edit the Music Videos library → **Advanced → Agent → Plex NFO Movie** (requires Plex Media Server
    1.43.1 or newer), then refresh the section once.
@@ -246,6 +259,25 @@ sidecars Plex's first-party **Plex NFO Movie** agent reads:
 4. Optionally set `VIBARR_PLEX_VIDEO_SECTION_ID` to the Music Videos section's id and the existing refresh flow
    also scans that section after a batch that placed videos (same hourly debounce; failures land in the existing
    Plex banner and events).
+
+#### Existing files from v0.5.0 or earlier
+
+v0.5.0 wrote share files with a trailing `-video` token (`Artist - Title-video.mp4`), which the Plex movie
+scanner treats as a local-extra suffix. Rename them, their same-stem sidecars and the recorded `video.path` in
+place with:
+
+```bash
+docker exec vibarr python -m vibarr.cli rename-share
+```
+
+It prints one JSON line, e.g.
+`{"checked": 2, "renamed": 2, "unchanged": 0, "missing": 0, "outside": 0, "conflicts": 0}`. It renames the video
+and every same-stem sidecar (`.nfo`, `.jpg`, `-fanart.jpg`, `-thumb.jpg`, `.description`, `.info.json`), updates
+`video.path`, never touches media content, refuses paths outside `VIBARR_MUSICVIDEOS_DIR` (`outside`), leaves a
+colliding target untouched (`conflicts`, never overwrites), counts already-plain names `unchanged`, leaves the
+sidecars of a missing video alone (`missing`), runs without a job row and is idempotent (`renamed: 0` on a second
+run). Then run `nfo-refresh` if you want the sidecars re-emitted at the new stems (it is a no-op when they already
+match), and refresh the Plex section.
 
 `VIBARR_WRITE_NFO=false` skips the sidecars **at download time** (unchanged behaviour); `nfo-refresh` still writes
 them, because it is an explicit request from you. Full detail, mapping table and limitations:
