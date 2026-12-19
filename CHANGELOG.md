@@ -3,6 +3,53 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] — 2026-12-19
+
+### Added
+
+- New `VIBARR_NFO_PROFILE` value `plex-series`: the music-videos share (`VIBARR_MUSICVIDEOS_DIR`, global and
+  symlink placements) is written as a Plex TV library — one show folder per artist, `Season 01`, episodes named
+  `<Artist> - S01E01 - <Song>.mp4`, `tvshow.nfo` (`<tvshow>`), per-episode `<episode stem>.nfo`
+  (`<episodedetails>`), show art (`poster.jpg`, `fanart.jpg`), `Season 01/Season01.jpg` and the episode thumb
+  `<episode stem>.jpg` — for a **TV Shows**-type Plex library with Plex's first-party **Plex NFO Series** agent
+  (`tv.plex.agents.nfo.series`, PMS ≥ 1.43.1). `kodi` stays the default; the `plex` movie profile and inline
+  placement are byte-for-byte unchanged.
+- Persisted Season 01 episode numbers: migration `0003_episode_numbers.sql` adds `video.episode_number` (nullable,
+  unique per artist) and numbers every already-placed video in deterministic order (publish date ascending,
+  undated last, tie-break `video_id`). A number is never renumbered; a new video appends the next free number; an
+  artist rename keeps it.
+- `python -m vibarr.cli upgrade-share`: idempotent one-way upgrade that moves an existing v0.6.x share tree into
+  the series layout in place (media moved, never rewritten; `.info.json`/`.description` renamed; episode NFO +
+  art, `tvshow.nfo`, show/season art written; superseded old-stem `.nfo`/`.jpg`/`-fanart.jpg`/`-thumb.jpg`
+  removed; `video.path` and episode numbers persisted), refuses paths outside the share (`outside`), reports a
+  collision as `conflicts` without overwriting, leaves a missing video untouched (`missing`), prints one JSON line
+  (`checked/moved/unchanged/missing/outside/conflicts/sidecars_removed`), runs without a job row or network.
+- Plex setup runbook in `docs/plex-integration.md` §6: library type (`TV Shows`), agent (`Plex NFO Series`),
+  folder (`/media/MusicVideos`), replacing (deleting) the old Movies-type Music Videos library, setting
+  `VIBARR_PLEX_VIDEO_SECTION_ID` to the new section id, a verify checklist, limitations and rollback.
+
+### Changed
+
+- `nfo-refresh` under `plex-series` rewrites the series sidecar set idempotently (`written: 0` on a second run) and
+  refuses to run on a share that is still flat (run `upgrade-share` first); the CLI reports a maintenance failure
+  as one JSON error line on stderr with exit code 1.
+- `resolve_target` / `dry_run` preview the series episode path from the persisted episode number (or the next free
+  number for an unplaced video); `dry_run` still writes nothing.
+- `.env.example`, the Unraid template descriptions, README and `docs/operations.md` / `docs/troubleshooting.md` /
+  `docs/DECISIONS.md` (entry 50) document the new profile value and command.
+
+### Notes
+
+- Episode numbers are assigned only to placed videos (`downloaded`/`unlinked` with a path); unplaced rows keep
+  `NULL`. Gaps are possible (e.g. after a reported collision) and Plex tolerates them. The season is always 1.
+- The show `<uniqueid>` is the MusicBrainz artist id when known, else `<uniqueid type="vibarr">vibarr-artist-<artist_id></uniqueid>`;
+  the episode `<uniqueid type="vibarr">` is the YouTube video id. Plex's episode tag table lists neither
+  `<showtitle>` nor `<uniqueid>`; both are written (community evidence, Plex staff "docs may omit tags for brevity")
+  and flagged as owner-verified-only in `docs/plex-integration.md` §6.7.
+- `upgrade-share` is one-way: back up `/config` and the share before running it. `rename-share` is unchanged; the
+  old `plex` movie profile and its library remain for rollback.
+- The team did not touch Plex: the runbook is the owner's post-deploy step.
+
 ## [0.6.1] — 2026-12-19
 
 ### Fixed
@@ -225,6 +272,7 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.7.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.7.0
 [0.6.1]: https://github.com/passivedesign/vibarr/releases/tag/v0.6.1
 [0.6.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.6.0
 [0.5.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.5.0
