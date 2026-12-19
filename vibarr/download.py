@@ -17,8 +17,10 @@ engine itself is deliberately linear and auditable:
    audit log alone.
 5. **Sidecars** — ``.nfo``, ``.info.json``, ``.description`` and the artwork
    (:mod:`vibarr.nfo`) for the NFO profile that applies to the target (``kodi`` by default,
-   ``plex`` for files under the music-videos share when ``VIBARR_NFO_PROFILE=plex``), plus
-   embedded tags when mutagen can write them.
+   ``plex`` for files under the music-videos share when ``VIBARR_NFO_PROFILE=plex``, or the
+   ``plex-series`` TV layout — ``Season 01/<Artist> - S01E01 - <Song>.mp4`` with
+   ``tvshow.nfo``, ``<episodedetails>`` NFOs and show/episode artwork — when the setting is
+   ``plex-series``), plus embedded tags when mutagen can write them.
 
 Failures are classified from yt-dlp's output tail into the plan's six classes
 (``geo_blocked``, ``members_only``, ``removed``, ``age_gated``, ``bot_check``, ``no_stream``).
@@ -46,7 +48,7 @@ from pathlib import Path
 from typing import Final, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
-from vibarr import db, faststart, naming, nfo, storage, worker
+from vibarr import db, faststart, naming, nfo, series, storage, worker
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.imvdb import ImvdbAdapter, ImvdbVideo, entity_id_map
 from vibarr.adapters.ytdlp import (
@@ -212,6 +214,7 @@ class VideoRecord:
     published_at: str | None = None
     downloaded_at: str | None = None
     quality: str | None = None
+    episode_number: int | None = None
 
     @property
     def song(self) -> str:
@@ -373,7 +376,7 @@ def build_download_argv(
 _VIDEO_RECORD_COLUMNS: Final[str] = (
     "v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
     "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
-    "v.path, v.track_ref_id, v.published_at, v.downloaded_at, v.quality, "
+    "v.path, v.episode_number, v.track_ref_id, v.published_at, v.downloaded_at, v.quality, "
     "a.name AS artist_name, a.mbid AS artist_mbid, "
     "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
     "t.album_title AS track_album, t.album_year AS track_year, "
@@ -434,6 +437,7 @@ def _video_record(row: sqlite3.Row) -> VideoRecord:
         published_at=(str(row["published_at"]) if row["published_at"] is not None else None),
         downloaded_at=(str(row["downloaded_at"]) if row["downloaded_at"] is not None else None),
         quality=str(row["quality"]) if row["quality"] is not None else None,
+        episode_number=(int(row["episode_number"]) if row["episode_number"] is not None else None),
     )
 
 
@@ -568,25 +572,44 @@ class TargetPlan:
 
 
 def resolve_target(
-    settings: Settings, video: VideoRecord, *, mode_override: str | None = None
+    settings: Settings,
+    video: VideoRecord,
+    *,
+    mode_override: str | None = None,
+    episode_number: int | None = None,
 ) -> TargetPlan:
     """Decide the target directory + filename for ``video`` under the configured mode.
 
     ``mode_override`` lets the dry-run page ask the *same* function what the other modes
     would produce, so the preview and the writer can never drift apart.
+
+    Under ``VIBARR_NFO_PROFILE=plex-series`` every placement under ``VIBARR_MUSICVIDEOS_DIR``
+    targets ``<share>/<show>/Season 01/<Artist> - S01E01 - <Song>.mp4`` from the persisted
+    episode number (a preview without one uses ``video.episode_number or 1``); inline
+    placement with a track is unchanged.
     """
     mode = mode_override or str(settings.output_mode)
 
     track_dir, track_reason = _track_directory(settings, video)
-    artist_dir = settings.musicvideos_dir / (naming.sanitise(video.artist_name) or "Unknown")
-    global_name = naming.global_filename(video.artist_name, video.song, video.content_type)
+    artist_dir = settings.musicvideos_dir / naming.show_dirname(video.artist_name)
+    if settings.nfo_profile == "plex-series":
+        share_dir = artist_dir / naming.SEASON_DIR
+        share_name = naming.episode_filename(
+            video.artist_name,
+            video.song,
+            video.content_type,
+            episode_number if episode_number is not None else (video.episode_number or 1),
+        )
+    else:
+        share_dir = artist_dir
+        share_name = naming.global_filename(video.artist_name, video.song, video.content_type)
 
     if mode == "inline":
         if track_dir is None or track_reason is not None:
             return TargetPlan(
                 mode="global",
-                directory=artist_dir,
-                filename=global_name,
+                directory=share_dir,
+                filename=share_name,
                 fallback_reason=track_reason or "no_track",
                 unlinked=True,
             )
@@ -602,28 +625,51 @@ def resolve_target(
         if track_dir is None or track_reason is not None:
             return TargetPlan(
                 mode="global",
-                directory=artist_dir,
-                filename=global_name,
+                directory=share_dir,
+                filename=share_name,
                 fallback_reason=track_reason or "no_track",
                 unlinked=True,
             )
         return TargetPlan(
             mode="symlink",
-            directory=artist_dir,
-            filename=global_name,
+            directory=share_dir,
+            filename=share_name,
             link_path=track_dir
             / naming.build_filename(
                 "symlink", video.track_filename, video.artist_name, video.song, video.content_type
             ),
         )
 
-    return TargetPlan(mode="global", directory=artist_dir, filename=global_name)
+    return TargetPlan(mode="global", directory=share_dir, filename=share_name)
+
+
+def _resolve_placement(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    video: VideoRecord,
+    *,
+    mode_override: str | None = None,
+) -> TargetPlan:
+    """``resolve_target`` plus the persisted episode-number allocation for ``plex-series``.
+
+    A share placement under ``plex-series`` allocates (or reads) the persisted episode number
+    through :func:`vibarr.series.ensure_episode_number`; inline placements with a track never
+    allocate.
+    """
+    plan = resolve_target(settings, video, mode_override=mode_override)
+    if settings.nfo_profile != "plex-series" or plan.mode not in {"global", "symlink"}:
+        return plan
+    number = series.ensure_episode_number(conn, video)
+    if number == (video.episode_number or 1):
+        return plan
+    return resolve_target(settings, video, mode_override=mode_override, episode_number=number)
 
 
 def nfo_profile(settings: Settings, target: Path) -> NfoProfile:
-    """``plex`` for files under the music-videos share when the setting asks for it, else kodi."""
-    if settings.nfo_profile == "plex" and storage.is_within(settings.musicvideos_dir, target):
-        return "plex"
+    """The configured share profile for in-share targets, else ``kodi`` (inline always kodi)."""
+    profile = settings.nfo_profile
+    if profile in {"plex", "plex-series"} and storage.is_within(settings.musicvideos_dir, target):
+        return profile
     return "kodi"
 
 
@@ -720,13 +766,18 @@ def dry_run(
     file — :func:`resolve_target` only reads paths and permissions.
 
     ``token`` is the trailing token the plan's filename carries: ``""`` for the tokenless
-    music-videos share, the content-type token for inline names.
+    music-videos share, the content-type token for inline names.  Under ``plex-series`` the
+    series share plan previews the persisted episode number, or the next free number for an
+    unplaced video — nothing is written.
     """
     entries: list[DryRunEntry] = []
     for video in downloadable_videos(conn, artist_ids=artist_ids, limit=limit):
         plans: dict[str, DryRunPlan] = {}
+        episode_number = series.pending_episode_number(conn, video)
         for mode in modes:
-            plan = resolve_target(settings, video, mode_override=mode)
+            plan = resolve_target(
+                settings, video, mode_override=mode, episode_number=episode_number
+            )
             plans[mode] = DryRunPlan(
                 mode=plan.mode,
                 directory=str(plan.directory),
@@ -1003,6 +1054,8 @@ def assemble_metadata(
         channel=video.uploader or video.channel_id,
         downloaded_at=downloaded_at,
         quality=quality,
+        artist_mbid=video.artist_mbid,
+        episode_number=video.episode_number,
     )
 
 
@@ -1155,7 +1208,9 @@ def download_video(
     version = adapter.version()
     staged = _run_download(settings, video, adapter=adapter, ffmpeg_runner=ffmpeg_runner)
 
-    plan = resolve_target(settings, video)
+    plan = _resolve_placement(settings, conn, video)
+    if settings.nfo_profile == "plex-series":
+        video = load_video(conn, video.video_id)
     _record_fallback(conn, settings, video, plan)
     target = plan.directory / plan.filename
     existed = storage.place_file(staged, target)
@@ -1178,14 +1233,18 @@ def download_video(
     )
     if settings.write_nfo:
         profile = nfo_profile(settings, target)
-        nfo.write_nfo(target, metadata, profile=profile)
         thumbnail = _first_existing(staging, video.video_id, (".jpg", ".webp", ".png"))
-        nfo.write_artwork(
-            target,
-            thumbnail,
-            folder_art=profile == "kodi" and storage.is_within(settings.musicvideos_dir, target),
-            profile=profile,
-        )
+        if profile == "plex-series":
+            nfo.write_series_sidecars(settings, conn, video.artist_id, target, metadata, thumbnail)
+        else:
+            nfo.write_nfo(target, metadata, profile=profile)
+            nfo.write_artwork(
+                target,
+                thumbnail,
+                folder_art=profile == "kodi"
+                and storage.is_within(settings.musicvideos_dir, target),
+                profile=profile,
+            )
         nfo.embed_metadata(target, metadata)
 
     _sidecars(staging, video.video_id, target)
@@ -1298,7 +1357,7 @@ def relink_move(settings: Settings, conn: sqlite3.Connection, video_id: str) -> 
     current = Path(video.path)
     if not current.is_file():
         return None
-    plan = resolve_target(settings, video)
+    plan = _resolve_placement(settings, conn, video)
     target = plan.directory / plan.filename
     if target == current:
         return None

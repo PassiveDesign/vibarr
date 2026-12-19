@@ -292,3 +292,153 @@ def test_embed_metadata_writes_tags_when_mutagen_can_read_the_file(tmp_path: Pat
     assert tags["\xa9nam"] == ["Song One"]
     assert tags["\xa9ART"] == ["Artist One"]
     assert tags["----:com.apple.iTunes:VIDEO_ID"][0].decode("utf-8") == "aaaaaaaaaa1"
+
+
+SERIES_META = nfo.Metadata(
+    video_id="aaaaaaaaaa1",
+    title="Artist One - Song One (Official Music Video)",
+    artist="Artist One",
+    song_title="Song One",
+    content_type="music_video",
+    director="Fixture Director",
+    release_date="2026-01-02",
+    summary="Official video.",
+    artist_mbid="mbid-1",
+    episode_number=2,
+)
+
+
+def test_episode_nfo_xml_carries_the_episodedetails_fields() -> None:
+    text = nfo.episode_nfo_xml(SERIES_META)
+    assert text.startswith(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<episodedetails>\n'
+    )
+    document = ElementTree.fromstring(text)
+    assert document.tag == "episodedetails"
+    assert document.findtext("title") == "Song One"
+    assert document.findtext("showtitle") == "Artist One"
+    assert document.findtext("season") == "1"
+    assert document.findtext("episode") == "2"
+    assert document.findtext("plot") == "Official video."
+    assert document.findtext("aired") == "2026-01-02"
+    assert document.findtext("premiered") == "2026-01-02"
+    assert document.findtext("director") == "Fixture Director"
+    uniqueid = document.find("uniqueid")
+    assert uniqueid is not None
+    assert uniqueid.get("type") == "vibarr"
+    assert uniqueid.get("default") == "true"
+    assert uniqueid.text == "aaaaaaaaaa1"
+    assert nfo.nfo_xml(SERIES_META, profile="plex-series") == text
+
+    without_number = nfo.Metadata(
+        video_id="aaaaaaaaaa1",
+        title="Raw",
+        artist="Artist One",
+        song_title="Song One",
+        content_type="music_video",
+    )
+    bare = ElementTree.fromstring(nfo.episode_nfo_xml(without_number))
+    assert bare.find("episode") is None
+    assert bare.findtext("season") == "1"
+
+
+def test_series_nfo_xml_escapes_markup_and_omits_empty_elements() -> None:
+    meta = nfo.Metadata(
+        video_id="aaaaaaaaaa3",
+        title="Raw",
+        artist="AC/DC & <Friends>",
+        song_title='Rock & Roll <Live> "Cut"',
+        content_type="music_video",
+        summary="Plot with & and <tags> and > signs.",
+        episode_number=3,
+    )
+    document = ElementTree.fromstring(nfo.episode_nfo_xml(meta))
+    assert document.findtext("title") == 'Rock & Roll <Live> "Cut"'
+    assert document.findtext("showtitle") == "AC/DC & <Friends>"
+    assert document.findtext("plot") == "Plot with & and <tags> and > signs."
+    assert document.find("aired") is None
+    assert document.find("premiered") is None
+    assert document.find("director") is None
+
+    empty = nfo.Metadata(
+        video_id="aaaaaaaaaa4",
+        title="Raw",
+        artist="Artist One",
+        song_title="Song Two",
+        content_type="music_video",
+    )
+    bare = ElementTree.fromstring(nfo.episode_nfo_xml(empty))
+    for tag in ("plot", "aired", "premiered", "director", "episode"):
+        assert bare.find(tag) is None
+    assert bare.find("uniqueid") is not None
+
+    show = nfo.ShowMeta(
+        artist_id=3,
+        artist_name="AC/DC & <Friends>",
+        overview='Bio & <x> "y"',
+        genres=(),
+    )
+    show_doc = ElementTree.fromstring(nfo.show_nfo_xml(show))
+    assert show_doc.findtext("plot") == 'Bio & <x> "y"'
+    assert show_doc.find("premiered") is None
+    assert show_doc.findall("genre") == []
+    assert show_doc.find("uniqueid") is not None
+
+
+def test_show_nfo_xml_uses_the_mbid_uniqueid_when_known_else_the_artist_id() -> None:
+    show = nfo.ShowMeta(
+        artist_id=7,
+        artist_name="Artist One",
+        artist_mbid="mbid-1",
+        overview="Bio with https://example.test/x",
+        premiered="2010-05-01",
+        genres=("Music Video", "Live"),
+    )
+    document = ElementTree.fromstring(nfo.show_nfo_xml(show))
+    assert document.tag == "tvshow"
+    assert document.findtext("title") == "Artist One"
+    assert document.findtext("plot") == "Bio with"
+    assert document.findtext("premiered") == "2010-05-01"
+    assert [genre.text for genre in document.findall("genre")] == ["Music Video", "Live"]
+    uniqueids = document.findall("uniqueid")
+    assert len(uniqueids) == 1
+    assert uniqueids[0].get("type") == "musicbrainz"
+    assert uniqueids[0].get("default") == "true"
+    assert uniqueids[0].text == "mbid-1"
+
+    fallback = ElementTree.fromstring(
+        nfo.show_nfo_xml(nfo.ShowMeta(artist_id=7, artist_name="Artist One"))
+    )
+    fallback_ids = fallback.findall("uniqueid")
+    assert len(fallback_ids) == 1
+    assert fallback_ids[0].get("type") == "vibarr"
+    assert fallback_ids[0].get("default") == "true"
+    assert fallback_ids[0].text == "vibarr-artist-7"
+
+
+def test_nfo_xml_dispatches_the_plex_series_profile_to_episodedetails() -> None:
+    assert ElementTree.fromstring(nfo.nfo_xml(META, profile="plex-series")).tag == (
+        "episodedetails"
+    )
+    assert ElementTree.fromstring(nfo.nfo_xml(META, profile="plex")).tag == "movie"
+    assert ElementTree.fromstring(nfo.nfo_xml(META, profile="kodi")).tag == "musicvideo"
+    assert nfo.nfo_xml(META) == nfo.nfo_xml(META, profile="kodi")
+
+
+def test_write_artwork_in_the_series_profile_writes_only_the_episode_jpg(tmp_path: Path) -> None:
+    season = tmp_path / "Artist One" / "Season 01"
+    season.mkdir(parents=True)
+    video = season / "Artist One - S01E01 - Song One.mp4"
+    video.write_bytes(b"\x00")
+    thumb = tmp_path / "upload.jpg"
+    thumb.write_bytes(b"\xff\xd8series-thumb")
+
+    written = nfo.write_artwork(video, thumb, folder_art=True, profile="plex-series")
+    assert written == (season / "Artist One - S01E01 - Song One.jpg",)
+    assert written[0].read_bytes() == b"\xff\xd8series-thumb"
+    assert not (season / "Artist One - S01E01 - Song One-thumb.jpg").exists()
+    assert not (season / "Artist One - S01E01 - Song One-fanart.jpg").exists()
+    assert not (season / "poster.jpg").exists()
+    assert not (season / "fanart.jpg").exists()
+    assert not (tmp_path / "Artist One" / "poster.jpg").exists()
+    assert nfo.write_artwork(video, None, folder_art=True, profile="plex-series") == ()

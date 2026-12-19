@@ -313,3 +313,148 @@ def test_backfill_after_rename_share_writes_the_new_stem_sidecars(tmp_path: Path
     third = nfo.backfill(settings, conn)
     assert third.written == 0
     conn.close()
+
+
+def _seed_series_placed(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    video_id: str = "aaaaaaaaaa1",
+    song: str = "Song One",
+    episode_number: int | None = 1,
+    with_art: bool = True,
+) -> Path:
+    """Seed a placed row at ``Artist One/Season 01/<episode>`` with a ``<stem>.jpg`` thumb."""
+    seed_library(
+        conn,
+        settings,
+        video_id=video_id,
+        song_title=song,
+        track_filename=f"Artist One - Album One - 01 - {song}.flac",
+        status="downloaded",
+        decision="auto",
+    )
+    shown = episode_number if episode_number is not None else 1
+    target = (
+        settings.musicvideos_dir
+        / "Artist One"
+        / "Season 01"
+        / f"Artist One - S01E{shown:02d} - {song}.mp4"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(mp4_bytes())
+    if with_art:
+        target.with_suffix(".jpg").write_bytes(THUMB_BYTES)
+    conn.execute(
+        "UPDATE video SET path = ?, status = 'downloaded', published_at = ?, "
+        "downloaded_at = ?, quality = ?, episode_number = ? WHERE video_id = ?",
+        (str(target), "2020-01-01T00:00:00Z", NOW, "1080p", episode_number, video_id),
+    )
+    conn.commit()
+    return target
+
+
+def test_backfill_in_the_series_profile_writes_episode_and_show_sidecars_idempotently(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    first = _seed_series_placed(
+        conn, settings, video_id="aaaaaaaaaa1", song="Song One", episode_number=1
+    )
+    second = _seed_series_placed(
+        conn, settings, video_id="aaaaaaaaaa2", song="Song Two", episode_number=2
+    )
+
+    report = nfo.backfill(settings, conn)
+    assert report.checked == 2
+    assert report.written == 2
+    assert report.unchanged == 0
+    assert report.missing == 0
+    assert report.skipped_outside == 0
+
+    for target, number in ((first, "1"), (second, "2")):
+        document = ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8"))
+        assert document.tag == "episodedetails"
+        assert document.findtext("episode") == number
+    show_dir = settings.musicvideos_dir / "Artist One"
+    assert (show_dir / "tvshow.nfo").is_file()
+    assert (show_dir / "poster.jpg").is_file()
+    assert (show_dir / "fanart.jpg").is_file()
+    assert (show_dir / "Season 01" / "Season01.jpg").is_file()
+
+    watched = [
+        first,
+        first.with_suffix(".nfo"),
+        first.with_suffix(".jpg"),
+        second.with_suffix(".nfo"),
+        second.with_suffix(".jpg"),
+        show_dir / "tvshow.nfo",
+        show_dir / "poster.jpg",
+        show_dir / "fanart.jpg",
+        show_dir / "Season 01" / "Season01.jpg",
+    ]
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in watched}
+    again = nfo.backfill(settings, conn)
+    assert again.checked == 2
+    assert again.written == 0
+    assert again.unchanged == 2
+    for path, expected in before.items():
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == expected
+    conn.close()
+
+
+def test_backfill_in_the_series_profile_assigns_a_missing_episode_number(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    target = _seed_series_placed(
+        conn, settings, video_id="aaaaaaaaaa1", song="Song One", episode_number=None
+    )
+    outside = settings.music_dir / "Artist One" / "Album One (2010)" / "outside-video.mp4"
+    _seed_placed(conn, settings, video_id="aaaaaaaaaa2", song="Song Two", index=2, path=outside)
+
+    report = nfo.backfill(settings, conn)
+    assert report.checked == 1
+    assert report.skipped_outside == 1
+    assert report.missing == 0
+    row = conn.execute("SELECT episode_number FROM video WHERE video_id = 'aaaaaaaaaa1'").fetchone()
+    assert row is not None and int(row["episode_number"]) == 1
+    document = ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8"))
+    assert document.tag == "episodedetails"
+    assert document.findtext("episode") == "1"
+    assert not outside.with_suffix(".nfo").exists()
+    conn.close()
+
+
+def test_backfill_in_the_series_profile_refuses_a_flat_layout_and_the_cli_reports_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    flat = _seed_placed(conn, settings)
+    with pytest.raises(RuntimeError) as excinfo:
+        nfo.backfill(settings, conn)
+    assert "upgrade-share" in str(excinfo.value)
+    assert not flat.with_suffix(".nfo").exists()
+    assert not (flat.parent / "tvshow.nfo").exists()
+    conn.close()
+
+    for name, value in (
+        ("VIBARR_DB_PATH", str(settings.db_path)),
+        ("VIBARR_MUSIC_DIR", str(settings.music_dir)),
+        ("VIBARR_MUSICVIDEOS_DIR", str(settings.musicvideos_dir)),
+        ("VIBARR_API_KEY", "test-api-key"),
+        ("VIBARR_NFO_PROFILE", "plex-series"),
+    ):
+        monkeypatch.setenv(name, value)
+
+    exit_code = cli.main(["nfo-refresh"])
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert '"checked"' not in captured.out
+    error_lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert json.loads(error_lines[-1]) == {"error": "RuntimeError"}
+    check = connect(settings)
+    job_count = check.execute("SELECT COUNT(*) FROM job").fetchone()
+    assert job_count is not None and int(job_count[0]) == 0
+    check.close()

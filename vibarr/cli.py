@@ -20,7 +20,18 @@ from pathlib import Path
 
 import uvicorn
 
-from vibarr import __version__, channels, db, discovery, download, nfo, rename, sync, worker
+from vibarr import (
+    __version__,
+    channels,
+    db,
+    discovery,
+    download,
+    nfo,
+    rename,
+    sync,
+    upgrade,
+    worker,
+)
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.api.app import create_app
@@ -217,13 +228,18 @@ def _nfo_refresh(settings: Settings) -> int:
     CHECK is not widened for it), no network, and it ignores ``VIBARR_WRITE_NFO`` — an explicit
     operator request prints one JSON summary line.
     """
-    settings.config_dir.mkdir(parents=True, exist_ok=True)
-    db.migrate(settings.db_path)
-    conn = db.connect(settings.db_path)
     try:
-        report = nfo.backfill(settings, conn)
-    finally:
-        conn.close()
+        settings.config_dir.mkdir(parents=True, exist_ok=True)
+        db.migrate(settings.db_path)
+        conn = db.connect(settings.db_path)
+        try:
+            report = nfo.backfill(settings, conn)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - surface a maintenance failure as exit 1
+        logger.exception("nfo-refresh failed", extra={"event": "nfo_refresh_failed"})
+        print(json.dumps({"error": type(exc).__name__}, ensure_ascii=False), file=sys.stderr)
+        return 1
     print(json.dumps(report.as_dict(), ensure_ascii=False))
     return 0
 
@@ -246,6 +262,30 @@ def _rename_share(settings: Settings) -> int:
             conn.close()
     except Exception as exc:  # noqa: BLE001 - surface a maintenance failure as exit 1
         logger.exception("rename-share failed", extra={"event": "rename_share_failed"})
+        print(json.dumps({"error": type(exc).__name__}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(report.as_dict(), ensure_ascii=False))
+    return 0
+
+
+def _upgrade_share(settings: Settings) -> int:
+    """Move an existing music-videos share into the plex-series layout in place.
+
+    A maintenance command like ``rename-share``: no job row, no network, never rewrites
+    media content, and it prints one JSON summary line.  Exit 0 after a completed pass
+    (conflicts, missing and outside paths are reported in the summary); 1 only when the
+    pass itself raised.
+    """
+    try:
+        settings.config_dir.mkdir(parents=True, exist_ok=True)
+        db.migrate(settings.db_path)
+        conn = db.connect(settings.db_path)
+        try:
+            report = upgrade.upgrade_share(settings, conn)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - surface a maintenance failure as exit 1
+        logger.exception("upgrade-share failed", extra={"event": "upgrade_share_failed"})
         print(json.dumps({"error": type(exc).__name__}, ensure_ascii=False), file=sys.stderr)
         return 1
     print(json.dumps(report.as_dict(), ensure_ascii=False))
@@ -302,6 +342,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "rename-share",
         help="rename obtained music-videos-share files to the tokenless share name",
     )
+    subcommands.add_parser(
+        "upgrade-share",
+        help="move an existing music-videos share into the Plex series layout (plex-series)",
+    )
     subcommands.add_parser("version", help="print the version and exit")
     return parser
 
@@ -348,6 +392,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "rename-share":
         return _rename_share(settings)
+
+    if command == "upgrade-share":
+        return _upgrade_share(settings)
 
     milestone = _IMPLEMENTED_IN.get(command, "a later milestone")
     print(f"{command}: implemented in {milestone}", file=sys.stderr)

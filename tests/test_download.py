@@ -1265,3 +1265,209 @@ def test_assemble_metadata_is_the_single_assembler(tmp_path: Path) -> None:
     )
     assert direct == via_private
     conn.close()
+
+
+def test_global_placement_in_the_series_profile_writes_the_show_season_episode_layout(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    show_dir = settings.musicvideos_dir / "Adele"
+    season_dir = show_dir / "Season 01"
+    target = season_dir / "Adele - S01E01 - Chasing Pavements.mp4"
+    assert outcome.path == target
+    assert target.is_file()
+
+    episode_nfo = target.with_suffix(".nfo")
+    document = ElementTree.fromstring(episode_nfo.read_text(encoding="utf-8"))
+    assert document.tag == "episodedetails"
+    assert document.findtext("title") == "Chasing Pavements"
+    assert document.findtext("showtitle") == "Adele"
+    assert document.findtext("season") == "1"
+    assert document.findtext("episode") == "1"
+    assert document.findtext("aired") == "2026-01-02"
+    assert document.findtext("premiered") == "2026-01-02"
+    uniqueid = document.find("uniqueid")
+    assert uniqueid is not None
+    assert uniqueid.get("type") == "vibarr"
+    assert uniqueid.get("default") == "true"
+    assert uniqueid.text == VIDEO_ID
+
+    assert target.with_suffix(".jpg").is_file()
+    tvshow = ElementTree.fromstring((show_dir / "tvshow.nfo").read_text(encoding="utf-8"))
+    assert tvshow.tag == "tvshow"
+    assert tvshow.findtext("title") == "Adele"
+    show_ids = tvshow.findall("uniqueid")
+    assert len(show_ids) == 1
+    assert show_ids[0].get("type") == "vibarr"
+    assert show_ids[0].get("default") == "true"
+    assert show_ids[0].text == "vibarr-artist-1"
+    for art in (show_dir / "poster.jpg", show_dir / "fanart.jpg", season_dir / "Season01.jpg"):
+        assert art.is_file()
+    assert not (season_dir / f"{target.stem}-fanart.jpg").exists()
+    assert not (season_dir / f"{target.stem}-thumb.jpg").exists()
+    assert not (season_dir / "poster.jpg").exists()
+
+    row = conn.execute(
+        "SELECT path, episode_number FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert row is not None
+    assert str(row["path"]) == str(outcome.path)
+    assert int(row["episode_number"]) == 1
+    placed = events(conn, "file_placed")
+    assert payload(placed[-1])["token"] == ""
+    conn.close()
+
+
+def test_symlink_placement_in_the_series_profile_stores_the_episode_in_the_share_and_links_inline(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="symlink", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    episode = (
+        settings.musicvideos_dir / "Adele" / "Season 01" / "Adele - S01E01 - Chasing Pavements.mp4"
+    )
+    link = album_dir(settings, "Adele") / (
+        "Adele - Album One - 01 - Chasing Pavements - Chasing Pavements-video.mp4"
+    )
+    assert outcome.path == episode
+    assert link.is_symlink()
+    assert link.resolve() == episode.resolve()
+    assert not link.with_suffix(".nfo").exists()
+    assert not link.with_suffix(".jpg").exists()
+    document = ElementTree.fromstring(episode.with_suffix(".nfo").read_text(encoding="utf-8"))
+    assert document.tag == "episodedetails"
+    row = conn.execute(
+        "SELECT episode_number FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert row is not None and int(row["episode_number"]) == 1
+    conn.close()
+
+
+def test_series_profile_inline_placement_is_byte_for_byte_unchanged(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="inline", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    target = album_dir(settings, "Adele") / (
+        "Adele - Album One - 01 - Chasing Pavements - Chasing Pavements-video.mp4"
+    )
+    assert outcome.path == target
+    document = ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8"))
+    assert document.tag == "musicvideo"
+    assert target.with_name(f"{target.stem}-thumb.jpg").is_file()
+    assert not target.with_suffix(".jpg").exists()
+    assert list(settings.musicvideos_dir.rglob("tvshow.nfo")) == []
+    assert list(settings.musicvideos_dir.rglob("Season 01")) == []
+    assert not (settings.musicvideos_dir / "Adele" / "Season 01").exists()
+    row = conn.execute(
+        "SELECT episode_number FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert row is not None and row["episode_number"] is None
+    conn.close()
+
+
+def test_a_second_series_download_appends_the_next_episode_number(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=SECOND_ID,
+        song_title="Someone Like You",
+        track_filename="Adele - Album One - 02 - Someone Like You.flac",
+    )
+    first_outcome = download.download_video(settings, conn, VIDEO_ID)
+    second_outcome = download.download_video(settings, conn, SECOND_ID)
+    season_dir = settings.musicvideos_dir / "Adele" / "Season 01"
+    first_path = season_dir / "Adele - S01E01 - Chasing Pavements.mp4"
+    second_path = season_dir / "Adele - S01E02 - Someone Like You.mp4"
+    assert first_outcome.path == first_path
+    assert second_outcome.path == second_path
+
+    rows = {
+        str(row["video_id"]): (str(row["path"]), int(row["episode_number"]))
+        for row in conn.execute("SELECT video_id, path, episode_number FROM video")
+    }
+    assert rows == {
+        VIDEO_ID: (str(first_path), 1),
+        SECOND_ID: (str(second_path), 2),
+    }
+
+    again = download.download_video(settings, conn, VIDEO_ID)
+    assert again.outcome == "already"
+    assert again.path == first_path
+    rows_after = {
+        str(row["video_id"]): (str(row["path"]), int(row["episode_number"]))
+        for row in conn.execute("SELECT video_id, path, episode_number FROM video")
+    }
+    assert rows_after == rows
+    show_dir = settings.musicvideos_dir / "Adele"
+    assert list(show_dir.rglob("tvshow.nfo")) == [show_dir / "tvshow.nfo"]
+    assert list(season_dir.glob("Season01.jpg")) == [season_dir / "Season01.jpg"]
+    conn.close()
+
+
+def test_series_dry_run_preview_matches_the_written_path(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    entries = download.dry_run(settings, conn)
+    assert len(entries) == 1
+    plan = entries[0].plans["global"]
+    previewed = (
+        settings.musicvideos_dir / "Adele" / "Season 01" / "Adele - S01E01 - Chasing Pavements.mp4"
+    )
+    assert plan.absolute_path == str(previewed)
+    assert plan.filename == "Adele - S01E01 - Chasing Pavements.mp4"
+    assert plan.token == ""
+    assert not settings.musicvideos_dir.exists() or not list(settings.musicvideos_dir.rglob("*"))
+    pending = conn.execute(
+        "SELECT episode_number FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert pending is not None and pending["episode_number"] is None
+
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.path == previewed
+    conn.close()

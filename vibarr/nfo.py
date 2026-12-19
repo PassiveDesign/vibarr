@@ -1,6 +1,6 @@
 """Sidecar writers: the NFO profiles, artwork and the embedded tags (plan §0.7, §M3).
 
-Two NFO profiles exist, chosen by ``VIBARR_NFO_PROFILE``:
+Three NFO profiles exist, chosen by ``VIBARR_NFO_PROFILE``:
 
 * ``kodi`` (default) — the Kodi ``<musicvideo>`` document beside every placed file, written to
   ``<video stem>.nfo`` (title, artist, album, year, track, director, release date, summary,
@@ -13,7 +13,11 @@ Two NFO profiles exist, chosen by ``VIBARR_NFO_PROFILE``:
   first-party **Plex NFO Movie** agent reads, plus Plex's documented stem-keyed shared-folder
   artwork names (``<stem>.jpg`` poster and ``<stem>-fanart.jpg`` background).  The artist is a
   ``<set><name>`` collection and the YouTube id is the single ``<uniqueid type="vibarr">``.
-  Nothing is ever deleted: files written by earlier releases are left in place.
+  Nothing is ever deleted: files written by earlier releases are left in place;
+* ``plex-series`` — the Plex NFO Series TV layout for the same share: ``tvshow.nfo`` at the
+  show root, ``<episodedetails>`` at ``<episode stem>.nfo``, ``<episode stem>.jpg`` episode
+  art, show ``poster.jpg``/``fanart.jpg`` and the season ``Season01.jpg``; written by
+  :func:`write_series_sidecars`.  Nothing is ever deleted.
 
 The same metadata is embedded into the MP4 through ``mutagen`` (title/artist/album/year/track
 /genre plus freeform provenance atoms) and served as JSON by the video API, so all views
@@ -33,7 +37,7 @@ from pathlib import Path
 from typing import Final, cast
 from xml.sax.saxutils import escape
 
-from vibarr import storage
+from vibarr import naming, storage
 from vibarr.config import NfoProfile, Settings
 from vibarr.models import ContentType
 
@@ -56,6 +60,15 @@ MAX_SUMMARY_CHARS: Final[int] = 1200
 #: is ``<video stem>.jpg`` and the background is ``<video stem>-fanart.jpg``.
 PLEX_POSTER_SUFFIX: Final[str] = ".jpg"
 PLEX_FANART_SUFFIX: Final[str] = "-fanart.jpg"
+
+#: Plex TV-library local-artwork names (findings §V6-1.2/§V6-4): ``tvshow.nfo`` at the show
+#: root, ``poster.jpg`` (show poster), ``fanart.jpg`` (show background), ``Season01.jpg`` inside
+#: the season folder.  The episode art is ``<episode stem>.jpg`` beside the episode.  The TV
+#: docs have no ``-thumb.jpg`` and no ``-fanart.jpg`` at episode level.
+SERIES_SHOW_NFO: Final[str] = "tvshow.nfo"
+SERIES_SHOW_POSTER: Final[str] = "poster.jpg"
+SERIES_SHOW_FANART: Final[str] = "fanart.jpg"
+SERIES_SEASON_POSTER: Final[str] = "Season01.jpg"
 
 _URL_RE: Final[re.Pattern[str]] = re.compile(r"https?://\S+")
 _ISO_DATE_RE: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -89,6 +102,8 @@ class Metadata:
     channel: str | None = None
     downloaded_at: str | None = None
     quality: str | None = None
+    artist_mbid: str | None = None
+    episode_number: int | None = None
     extra: dict[str, str] = field(default_factory=dict)
 
     def genre_list(self) -> tuple[str, ...]:
@@ -96,6 +111,18 @@ class Metadata:
         if self.genres:
             return self.genres
         return (CONTENT_GENRES.get(self.content_type, "Music Video"),)
+
+
+@dataclass(frozen=True, slots=True)
+class ShowMeta:
+    """Everything written to ``tvshow.nfo`` for one artist (the series layout's show)."""
+
+    artist_id: int
+    artist_name: str
+    artist_mbid: str | None = None
+    overview: str | None = None
+    premiered: str | None = None
+    genres: tuple[str, ...] = ()
 
 
 def clean_summary(description: str | None) -> str | None:
@@ -150,10 +177,58 @@ def movie_nfo_xml(meta: Metadata) -> str:
     return "\n".join(lines) + "\n"
 
 
+def episode_nfo_xml(meta: Metadata) -> str:
+    """Render the ``<episodedetails>`` NFO Plex's first-party NFO Series agent reads (C12)."""
+    lines = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', "<episodedetails>"]
+    for name, value in (
+        ("title", meta.song_title or meta.title),
+        ("showtitle", meta.artist),
+        ("season", naming.SEASON_NUMBER),
+        ("episode", meta.episode_number),
+        ("plot", meta.summary),
+        ("aired", meta.release_date),
+        ("premiered", meta.release_date),
+        ("director", meta.director),
+    ):
+        line = _tag(name, value)
+        if line:
+            lines.append(line.rstrip("\n"))
+    lines.append(f'  <uniqueid type="vibarr" default="true">{escape(meta.video_id)}</uniqueid>')
+    lines.append("</episodedetails>")
+    return "\n".join(lines) + "\n"
+
+
+def show_nfo_xml(show: ShowMeta) -> str:
+    """Render the ``<tvshow>`` NFO Plex's first-party NFO Series agent reads (C12)."""
+    lines = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', "<tvshow>"]
+    for name, value in (
+        ("title", show.artist_name),
+        ("plot", clean_summary(show.overview)),
+        ("premiered", show.premiered),
+    ):
+        line = _tag(name, value)
+        if line:
+            lines.append(line.rstrip("\n"))
+    for genre in show.genres:
+        lines.append(f"  <genre>{escape(genre)}</genre>")
+    if show.artist_mbid:
+        lines.append(
+            f'  <uniqueid type="musicbrainz" default="true">{escape(show.artist_mbid)}</uniqueid>'
+        )
+    else:
+        lines.append(
+            f'  <uniqueid type="vibarr" default="true">vibarr-artist-{show.artist_id}</uniqueid>'
+        )
+    lines.append("</tvshow>")
+    return "\n".join(lines) + "\n"
+
+
 def nfo_xml(meta: Metadata, *, profile: NfoProfile = "kodi") -> str:
-    """Render the sidecar document for ``profile``: ``kodi`` musicvideo or ``plex`` movie."""
+    """Render the sidecar for ``profile``: kodi musicvideo, plex movie or series episode."""
     if profile == "plex":
         return movie_nfo_xml(meta)
+    if profile == "plex-series":
+        return episode_nfo_xml(meta)
     return _musicvideo_nfo_xml(meta)
 
 
@@ -218,11 +293,24 @@ def write_artwork(
     ``kodi``: ``<stem>-thumb.jpg`` and, in an owned folder, the folder art.
     ``plex``: the documented shared-folder per-file names ``<stem>.jpg`` (poster) and
     ``<stem>-fanart.jpg`` (background); no ``-thumb.jpg`` and no folder art (C17).
+    ``plex-series``: only ``<episode stem>.jpg`` beside the episode (findings §V6-4);
+    the show and season images are written by :func:`write_series_sidecars`.
     """
     written: list[Path] = []
     if thumbnail is None or not thumbnail.is_file():
         return ()
     stem = video_path.with_suffix("")
+    if profile == "plex-series":
+        target = stem.parent / f"{stem.name}{PLEX_POSTER_SUFFIX}"
+        try:
+            storage.atomic_copy(thumbnail, target)
+        except OSError:
+            logger.warning(
+                "could not write series artwork sidecar",
+                extra={"event": "artwork_failed", "path": str(target)},
+            )
+            return ()
+        return (target,)
     if profile == "plex":
         for suffix in (PLEX_POSTER_SUFFIX, PLEX_FANART_SUFFIX):
             target = stem.parent / f"{stem.name}{suffix}"
@@ -260,6 +348,77 @@ def write_artwork(
                 )
                 continue
             written.append(target)
+    return tuple(written)
+
+
+def _is_series_layout(settings: Settings, path: Path) -> bool:
+    """True when ``path`` is ``<share>/<show>/Season 01/<episode>`` (the plex-series layout)."""
+    if path.parent.name != naming.SEASON_DIR:
+        return False
+    if not storage.is_within(settings.musicvideos_dir, path):
+        return False
+    show_dir = path.parent.parent
+    root = settings.musicvideos_dir.resolve(strict=False)
+    if show_dir.resolve(strict=False) == root:
+        return False
+    return storage.is_within(settings.musicvideos_dir, show_dir)
+
+
+def write_series_sidecars(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    artist_id: int,
+    target: Path,
+    meta: Metadata,
+    thumbnail: Path | None,
+) -> tuple[Path, ...]:
+    """Write the full ``plex-series`` sidecar set for one placed episode (C14).
+
+    The one sidecar-set writer shared by download placement, ``nfo-refresh`` and
+    ``upgrade-share``: ``<episode stem>.nfo`` (``<episodedetails>``), ``<episode stem>.jpg``
+    (episode art), ``<show>/tvshow.nfo``, and when a thumbnail exists and the file is absent
+    ``<show>/poster.jpg``, ``<show>/fanart.jpg`` and ``<show>/Season 01/Season01.jpg`` (an
+    existing show or season image is never replaced).  Every text file is byte-compared
+    through ``_write_if_changed``, so a second identical run returns ``()``.  Nothing is ever
+    deleted, media files are never touched and no network call is made.  Raises
+    :class:`ValueError` before writing anything when ``target`` is not in the series layout.
+    """
+    if not _is_series_layout(settings, target):
+        raise ValueError(f"plex-series sidecars need <share>/<show>/Season 01/<episode>: {target}")
+    from vibarr import series  # function-local import: series imports nfo at module level
+
+    written: list[Path] = []
+    episode_nfo = target.with_suffix(".nfo")
+    if _write_if_changed(episode_nfo, episode_nfo_xml(meta).encode("utf-8")):
+        written.append(episode_nfo)
+    thumb_bytes: bytes | None = None
+    if thumbnail is not None and thumbnail.is_file():
+        try:
+            thumb_bytes = thumbnail.read_bytes()
+        except OSError:
+            logger.warning(
+                "could not read the episode thumbnail",
+                extra={"event": "artwork_failed", "path": str(thumbnail)},
+            )
+    stem = target.with_suffix("")
+    if thumb_bytes is not None:
+        episode_art = stem.parent / f"{stem.name}{PLEX_POSTER_SUFFIX}"
+        if _write_if_changed(episode_art, thumb_bytes):
+            written.append(episode_art)
+    show_dir = target.parent.parent
+    show_nfo = show_dir / SERIES_SHOW_NFO
+    if _write_if_changed(show_nfo, show_nfo_xml(series.show_meta(conn, artist_id)).encode("utf-8")):
+        written.append(show_nfo)
+    if thumb_bytes is not None:
+        for art in (
+            show_dir / SERIES_SHOW_POSTER,
+            show_dir / SERIES_SHOW_FANART,
+            target.parent / SERIES_SEASON_POSTER,
+        ):
+            if art.exists():
+                continue
+            storage.atomic_write(art, thumb_bytes)
+            written.append(art)
     return tuple(written)
 
 
@@ -376,12 +535,28 @@ def backfill(settings: Settings, conn: sqlite3.Connection) -> BackfillReport:
     Idempotent: files whose bytes already match are left untouched, so a second run reports
     ``written: 0``.  Never reads or writes the media file, never deletes anything, never
     calls the network, and ignores ``VIBARR_WRITE_NFO`` (an explicit operator request).
-    Paths outside the share are refused before any read or write.
+    Paths outside the share are refused before any read or write.  Under
+    ``VIBARR_NFO_PROFILE=plex-series`` the series sidecar set is written for each episode
+    (and a share that is still in the flat layout is refused before any write — run
+    ``upgrade-share`` first).
     """
-    from vibarr import download  # function-local import: download imports nfo at module level
+    from vibarr import download, series  # function-local import: download imports nfo
 
+    videos = download.obtained_videos(conn)
+    if settings.nfo_profile == "plex-series":
+        for video in videos:
+            if not video.path:
+                continue
+            path = Path(video.path)
+            if storage.is_within(settings.musicvideos_dir, path) and not _is_series_layout(
+                settings, path
+            ):
+                raise RuntimeError(
+                    "VIBARR_NFO_PROFILE=plex-series needs the Season 01 layout; run "
+                    f"`python -m vibarr.cli upgrade-share` first (offending path: {path})"
+                )
     checked = written_count = unchanged = missing = skipped_outside = 0
-    for video in download.obtained_videos(conn):
+    for video in videos:
         if not video.path:
             continue
         path = Path(video.path)
@@ -392,6 +567,20 @@ def backfill(settings: Settings, conn: sqlite3.Connection) -> BackfillReport:
         if not path.is_file():
             missing += 1
             continue
+        profile = settings.nfo_profile  # this command only ever visits the music-videos share
+        if profile == "plex-series":
+            if video.episode_number is None:
+                series.ensure_episode_number(conn, video)
+                video = download.load_video(conn, video.video_id)
+            meta = series.placed_metadata(video, path)
+            changed = bool(
+                write_series_sidecars(
+                    settings, conn, video.artist_id, path, meta, _artwork_source(path)
+                )
+            )
+            written_count += 1 if changed else 0
+            unchanged += 0 if changed else 1
+            continue
         info = _sibling_info_json(path)
         release_date = download.release_date(info) or _iso_date(video.published_at)
         meta = download.assemble_metadata(
@@ -401,7 +590,6 @@ def backfill(settings: Settings, conn: sqlite3.Connection) -> BackfillReport:
             downloaded_at=video.downloaded_at,
             quality=video.quality,
         )
-        profile = settings.nfo_profile  # this command only ever visits the music-videos share
         changed = _write_if_changed(
             path.with_suffix(".nfo"), nfo_xml(meta, profile=profile).encode("utf-8")
         )

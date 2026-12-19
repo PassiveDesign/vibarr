@@ -157,9 +157,10 @@ def test_nfo_profile_defaults_to_kodi() -> None:
     assert load_settings({}).nfo_profile == "kodi"
 
 
-def test_nfo_profile_accepts_kodi_and_plex() -> None:
+def test_nfo_profile_accepts_kodi_plex_and_plex_series() -> None:
     assert load_settings({"VIBARR_NFO_PROFILE": "kodi"}).nfo_profile == "kodi"
     assert load_settings({"VIBARR_NFO_PROFILE": "plex"}).nfo_profile == "plex"
+    assert load_settings({"VIBARR_NFO_PROFILE": "plex-series"}).nfo_profile == "plex-series"
 
 
 @pytest.mark.parametrize("value", ["Plex", "dvd", ""])
@@ -173,7 +174,7 @@ def test_nfo_profile_error_is_collected_with_other_bad_variables() -> None:
     with pytest.raises(SettingsError) as excinfo:
         load_settings({"VIBARR_NFO_PROFILE": "dvd", "VIBARR_CONCURRENCY": "0"})
     message = str(excinfo.value)
-    assert "VIBARR_NFO_PROFILE: must be one of kodi, plex, got 'dvd'" in message
+    assert "VIBARR_NFO_PROFILE: must be one of kodi, plex, plex-series, got 'dvd'" in message
     assert "VIBARR_CONCURRENCY: must be 1–4" in message
 
 

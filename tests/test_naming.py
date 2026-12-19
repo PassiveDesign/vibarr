@@ -175,3 +175,46 @@ def test_trailing_share_token_and_strip() -> None:
     assert naming.strip_share_token("Artist One - Song One") == "Artist One - Song One"
     assert naming.trailing_share_token("Artist One - Song One-Video") is None
     assert naming.strip_share_token("Artist One - Foo -video") == "Artist One - Foo"
+
+
+def test_episode_filename_uses_the_plex_series_shape() -> None:
+    assert naming.SEASON_DIR == "Season 01"
+    assert naming.SEASON_NUMBER == 1
+    assert naming.show_dirname("AC/DC") == "AC DC"
+    assert naming.show_dirname("") == "Unknown"
+    assert naming.episode_token(1) == "S01E01"
+    assert naming.episode_token(12) == "S01E12"
+    assert naming.episode_token(100) == "S01E100"
+    assert (
+        naming.episode_filename("Adele", "Chasing Pavements", "music_video", 1)
+        == "Adele - S01E01 - Chasing Pavements.mp4"
+    )
+    assert (
+        naming.episode_filename("Adele", "Chasing Pavements", "live", 1)
+        == "Adele - S01E01 - Chasing Pavements.mp4"
+    )
+
+
+def test_episode_filename_caps_only_the_song_and_falls_back_on_empty_parts() -> None:
+    assert (
+        naming.episode_filename("AC/DC", 'Back: "in" Black', "music_video", 2)
+        == "AC DC - S01E02 - Back in Black.mp4"
+    )
+    assert naming.episode_filename("", "", "music_video", 1) == (
+        "Unknown Artist - S01E01 - Untitled.mp4"
+    )
+    long_song = "LongSongTitle" * 45
+    filename = naming.episode_filename("Artist One", long_song, "music_video", 1)
+    stem = filename[: -len(".mp4")]
+    assert len(stem) == naming.MAX_FILENAME_CHARS
+    assert stem.startswith("Artist One - S01E01 - ")
+    for token in naming.SHARE_TOKENS:
+        assert not stem.endswith(token)
+    for suffix in MOVIE_EXTRA_SUFFIXES:
+        assert not stem.endswith(suffix)
+
+
+def test_episode_token_rejects_non_positive_numbers() -> None:
+    for number in (0, -1):
+        with pytest.raises(ValueError):
+            naming.episode_token(number)

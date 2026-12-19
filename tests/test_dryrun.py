@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from m3_fixtures import connect, m3_settings, seed_library
+from m3_fixtures import album_dir, connect, m3_settings, seed_library
 
 from vibarr import download
 from vibarr.api.app import create_app
@@ -145,4 +145,62 @@ def test_dry_run_page_renders(library: tuple[Settings, sqlite3.Connection]) -> N
         response = client.get("/ui/dryrun")
     assert response.status_code == 200
     assert "Artist One - Album One - 01 - Song One - Song One-video.mp4" in response.text
+    conn.close()
+
+
+def test_series_profile_global_and_symlink_plans_preview_the_episode_path(tmp_path: Path) -> None:
+    settings = dryrun_settings(tmp_path, VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    before = _snapshot(settings.music_dir) + _snapshot(settings.musicvideos_dir)
+    entry = download.dry_run(settings, conn)[0]
+    after = _snapshot(settings.music_dir) + _snapshot(settings.musicvideos_dir)
+    assert before == after
+
+    episode = "Adele - S01E01 - Chasing Pavements.mp4"
+    season = settings.musicvideos_dir / "Adele" / "Season 01"
+    global_plan = entry.plans["global"]
+    assert global_plan.absolute_path == str(season / episode)
+    assert global_plan.filename == episode
+    assert global_plan.token == ""
+
+    symlink_plan = entry.plans["symlink"]
+    assert symlink_plan.directory == str(season)
+    assert symlink_plan.filename == episode
+    assert symlink_plan.token == ""
+    assert symlink_plan.link_path is not None
+    assert symlink_plan.link_path == str(
+        album_dir(settings, "Adele")
+        / "Adele - Album One - 01 - Chasing Pavements - Chasing Pavements-video.mp4"
+    )
+    row = conn.execute(
+        "SELECT episode_number FROM video WHERE video_id = ?", (entry.video_id,)
+    ).fetchone()
+    assert row is not None and row["episode_number"] is None
+    conn.close()
+
+
+def test_series_profile_inline_plan_is_the_unchanged_inline_name(tmp_path: Path) -> None:
+    settings = dryrun_settings(tmp_path, VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    entry = download.dry_run(settings, conn)[0]
+    inline = entry.plans["inline"]
+    assert inline.filename == (
+        "Adele - Album One - 01 - Chasing Pavements - Chasing Pavements-video.mp4"
+    )
+    assert inline.token == "-video"
+    assert inline.directory == str(album_dir(settings, "Adele"))
     conn.close()

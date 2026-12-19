@@ -12,6 +12,12 @@ library (e.g. the Plex NFO Movie agent) treats a trailing music-video type token
 ``-video`` as a local-extra suffix, so the file would be attached as an extra or dropped
 instead of indexed as a library item; the content type lives in the NFO and tags.
 
+Under ``VIBARR_NFO_PROFILE=plex-series`` the share is written for Plex's TV scanner
+(``<ShowName>/Season NN/<ShowName> – sXXeYY – Optional_Info.ext``, findings §V6-2.1):
+``<Artist>/Season 01/<Artist> - S01E01 - <Song>.mp4``.  The 200-character cap applies to
+the whole episode stem (the ``<Artist> - S01E01`` prefix is never truncated); inline names
+are unchanged.
+
 The 200-character cap truncates **only** the descriptive portion (the cleaned song title):
 the track prefix and (inline) the type token are never truncated, because both are
 load-bearing — one for Plex's track association, one for the content-type contract.  A
@@ -50,6 +56,11 @@ SHARE_TOKENS: Final[tuple[str, ...]] = tuple(sorted(CONTENT_TOKENS.values(), key
 
 #: Separator between the track prefix / artist and the descriptive title.
 SEP: Final[str] = " - "
+
+#: The one season a plex-series show has (findings §V6-2.1: the English word "Season" + two digits).
+SEASON_NUMBER: Final[int] = 1
+#: The season folder under each show folder.
+SEASON_DIR: Final[str] = "Season 01"
 
 #: Content-type detection order (plan §0.7).  First match wins.
 INTERVIEW_RE: Final[re.Pattern[str]] = re.compile(r"interview", re.IGNORECASE)
@@ -119,6 +130,30 @@ def global_filename(artist_name: str, song_title: str, content_type: ContentType
     descriptive = sanitise(song_title) or "Untitled"
     capped = _cap(artist, descriptive, "")
     return f"{artist}{SEP}{capped}.mp4"
+
+
+def show_dirname(artist_name: str) -> str:
+    """``<sanitised artist>`` — the show folder name (``Unknown`` for an empty name)."""
+    return sanitise(artist_name) or "Unknown"
+
+
+def episode_token(episode_number: int) -> str:
+    """``S01E01`` — the Season 01 episode token for ``episode_number`` (Plex's ``sXXeYY`` rule)."""
+    if episode_number < 1:
+        raise ValueError(f"episode number must be >= 1, got {episode_number}")
+    return f"S{SEASON_NUMBER:02d}E{episode_number:02d}"
+
+
+def episode_filename(
+    artist_name: str, song_title: str, content_type: ContentType, episode_number: int
+) -> str:
+    """``<Artist> - S01E01 - <Song>.mp4`` — the plex-series episode name (findings §V6-2.1)."""
+    token_for(content_type)  # unknown content types stay a programming error
+    artist = sanitise(artist_name) or "Unknown Artist"
+    descriptive = sanitise(song_title) or "Untitled"
+    prefix = f"{artist}{SEP}{episode_token(episode_number)}"
+    capped = _cap(prefix, descriptive, "")
+    return f"{prefix}{SEP}{capped}.mp4"
 
 
 def inline_filename(prefix: str, song_title: str, content_type: ContentType) -> str:

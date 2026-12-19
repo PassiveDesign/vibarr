@@ -23,9 +23,13 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 ArtistSource = Literal["lidarr", "plex", "both"]
 OutputMode = Literal["inline", "global", "symlink"]
 PlexRefreshMode = Literal["auto", "never"]
-#: NFO sidecar profile: ``kodi`` (Kodi ``<musicvideo>`` NFO, the default) or ``plex``
-#: (Kodi ``<movie>`` NFO + Plex local-artwork names for files under the music-videos share).
-NfoProfile = Literal["kodi", "plex"]
+#: NFO sidecar profile: ``kodi`` (Kodi ``<musicvideo>`` NFO, the default), ``plex`` (Kodi
+#: ``<movie>`` NFO + Plex local-artwork names for files under the music-videos share) or
+#: ``plex-series`` (the Plex NFO Series TV layout for that share: one show folder per artist,
+#: ``Season 01``,
+#: ``<Artist> - S01E01 - <Song>.mp4`` episodes, ``tvshow.nfo`` + ``<episodedetails>`` NFOs + show
+#: and episode artwork).
+NfoProfile = Literal["kodi", "plex", "plex-series"]
 
 #: ``VIBARR_YTDLP_PLAYER_CLIENT`` sentinel: the plain argv first, the fallback client on a bot
 #: check.  Every other accepted value is passed straight to yt-dlp's ``--extractor-args``.
@@ -97,6 +101,7 @@ class Settings(BaseModel):
     musicvideos_dir: Path = Path("/musicvideos")
     output_mode: OutputMode = "inline"
     write_nfo: bool = True
+    #: Sidecar profile for the music-videos share; inline placements always use ``kodi``.
     nfo_profile: NfoProfile = "kodi"
     cookies_file: Path | None = None
 

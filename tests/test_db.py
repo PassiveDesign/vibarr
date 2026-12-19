@@ -22,7 +22,7 @@ EXPECTED_TABLES = {
 
 
 def test_migrate_creates_every_table(settings: Settings) -> None:
-    assert db.migrate(settings.db_path) == [1, 2]
+    assert db.migrate(settings.db_path) == [1, 2, 3]
     conn = db.connect(settings.db_path)
     try:
         names = {
@@ -35,7 +35,7 @@ def test_migrate_creates_every_table(settings: Settings) -> None:
 
 
 def test_migrate_is_idempotent(settings: Settings) -> None:
-    assert db.migrate(settings.db_path) == [1, 2]
+    assert db.migrate(settings.db_path) == [1, 2, 3]
     assert db.migrate(settings.db_path) == []
 
 

@@ -101,7 +101,7 @@
           Description="Key of your music library section; 0 discovers the artist-type section automatically."
           Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
   <Config Name="Plex video section id" Target="VIBARR_PLEX_VIDEO_SECTION_ID" Default="0"
-          Description="Optional: section id of your movie-type Music Videos library to refresh after a batch that placed videos. 0 = off."
+          Description="Optional: section id of the music-videos Plex library to refresh after a batch that placed videos (the TV Shows library when VIBARR_NFO_PROFILE=plex-series). 0 = off."
           Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
   <Config Name="Plex refresh" Target="VIBARR_PLEX_REFRESH" Default="auto"
           Description="auto = scan and refresh after every batch; never = files only, refresh Plex yourself."
@@ -111,7 +111,7 @@
           Description="inline (default) puts videos beside their track; global uses the music-video share; symlink stores globally and links inline."
           Type="Variable" Display="advanced" Required="false" Mask="false">inline</Config>
   <Config Name="NFO profile" Target="VIBARR_NFO_PROFILE" Default="kodi"
-          Description="kodi (default) writes the Kodi musicvideo NFO beside every file; plex writes a Kodi movie NFO plus Plex local-artwork names under the music-videos share for Plex's Plex NFO Movie agent. Inline files keep kodi."
+          Description="kodi (default) writes the Kodi musicvideo NFO beside every file; plex writes a Kodi movie NFO plus Plex local-artwork names under the music-videos share for Plex's Plex NFO Movie agent; plex-series writes the Plex NFO Series TV layout for that share (one show folder per artist, Season 01, episodes named Artist - S01E01 - Song.mp4, tvshow.nfo plus per-episode episodedetails NFOs and show plus episode artwork) for a TV Shows-type Plex library. Inline files keep kodi."
           Type="Variable" Display="advanced" Required="false" Mask="false">kodi</Config>
   <Config Name="Notification URL" Target="VIBARR_NOTIFY_URL" Default=""
           Description="Optional ntfy topic or webhook URL. Empty disables all notifications."
