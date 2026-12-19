@@ -20,7 +20,7 @@ from pathlib import Path
 
 import uvicorn
 
-from vibarr import __version__, channels, db, discovery, download, nfo, sync, worker
+from vibarr import __version__, channels, db, discovery, download, nfo, rename, sync, worker
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.api.app import create_app
@@ -228,6 +228,30 @@ def _nfo_refresh(settings: Settings) -> int:
     return 0
 
 
+def _rename_share(settings: Settings) -> int:
+    """Rename obtained music-videos-share files to the tokenless share name.
+
+    A maintenance command like ``nfo-refresh``: no job row, no network, never touches
+    media content, and it prints one JSON summary line.  Exit 0 after a completed pass
+    (conflicts, missing and outside paths are reported in the summary); 1 only when the
+    pass itself raised.
+    """
+    try:
+        settings.config_dir.mkdir(parents=True, exist_ok=True)
+        db.migrate(settings.db_path)
+        conn = db.connect(settings.db_path)
+        try:
+            report = rename.rename_share(settings, conn)
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - surface a maintenance failure as exit 1
+        logger.exception("rename-share failed", extra={"event": "rename_share_failed"})
+        print(json.dumps({"error": type(exc).__name__}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(report.as_dict(), ensure_ascii=False))
+    return 0
+
+
 def _run(argv: Sequence[str], *, timeout: float) -> None:
     """Run one installer command; raise with a short reason when it fails."""
     completed = subprocess.run(  # noqa: S603 - argv built locally
@@ -274,6 +298,10 @@ def _build_parser() -> argparse.ArgumentParser:
     subcommands.add_parser(
         "nfo-refresh", help="rewrite NFO + artwork for obtained videos in the music-videos share"
     )
+    subcommands.add_parser(
+        "rename-share",
+        help="rename obtained music-videos-share files to the tokenless share name",
+    )
     subcommands.add_parser("version", help="print the version and exit")
     return parser
 
@@ -317,6 +345,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "nfo-refresh":
         return _nfo_refresh(settings)
+
+    if command == "rename-share":
+        return _rename_share(settings)
 
     milestone = _IMPLEMENTED_IN.get(command, "a later milestone")
     print(f"{command}: implemented in {milestone}", file=sys.stderr)

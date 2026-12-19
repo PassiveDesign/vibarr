@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 import pytest
 from m3_fixtures import NOW, connect, m3_settings, mp4_bytes, seed_library
 
-from vibarr import cli, nfo
+from vibarr import cli, nfo, rename
 from vibarr.config import Settings
 
 THUMB_BYTES = b"\xff\xd8\xff\xe0fixture-thumb"
@@ -42,7 +42,7 @@ def _seed_placed(
     if path is None:
         folder = settings.musicvideos_dir / "Artist One"
         folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"Artist One - {song}-video.mp4"
+        target = folder / f"Artist One - {song}.mp4"
     else:
         target = path
     if create_file:
@@ -274,3 +274,42 @@ def test_cli_nfo_refresh_prints_one_json_summary_line(
     job_count = check.execute("SELECT COUNT(*) FROM job").fetchone()
     assert job_count is not None and int(job_count[0]) == 0
     check.close()
+
+
+def test_backfill_after_rename_share_writes_the_new_stem_sidecars(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_NFO_PROFILE="plex")
+    conn = connect(settings)
+    old = settings.musicvideos_dir / "Artist One" / "Artist One - Song One-video.mp4"
+    seeded = _seed_placed(conn, settings, path=old, with_thumb=True)
+    assert seeded == old
+
+    first = nfo.backfill(settings, conn)
+    assert first.written > 0
+    assert old.with_suffix(".nfo").is_file()
+    assert old.with_suffix(".jpg").is_file()
+    assert old.with_name(f"{old.stem}-fanart.jpg").is_file()
+
+    report = rename.rename_share(settings, conn)
+    assert report.renamed == 1
+    new = old.with_name("Artist One - Song One.mp4")
+    assert new.is_file()
+    assert new.with_suffix(".nfo").is_file()
+    assert new.with_suffix(".jpg").is_file()
+    assert new.with_name(f"{new.stem}-fanart.jpg").is_file()
+    assert new.with_name(f"{new.stem}-thumb.jpg").is_file()
+    for suffix in (".nfo", ".jpg", "-fanart.jpg", "-thumb.jpg"):
+        assert not (old.parent / f"{old.stem}{suffix}").exists()
+
+    second = nfo.backfill(settings, conn)
+    assert second.checked == 1
+    assert second.written == 0
+    assert second.unchanged == 1
+    assert second.missing == 0
+    assert second.skipped_outside == 0
+    assert ElementTree.fromstring(new.with_suffix(".nfo").read_text(encoding="utf-8")).tag == (
+        "movie"
+    )
+
+    third = nfo.backfill(settings, conn)
+    assert third.written == 0
+    conn.close()
