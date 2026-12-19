@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from vibarr import db, download, storage
 from vibarr.config import Settings, load_settings
@@ -47,6 +50,70 @@ def test_atomic_write_is_atomic_and_creates_parents(tmp_path: Path) -> None:
     target = storage.atomic_write(tmp_path / "a" / "b" / "file.nfo", "<musicvideo/>")
     assert target.read_text(encoding="utf-8") == "<musicvideo/>"
     assert not list(target.parent.glob("*.part"))
+
+
+def test_atomic_write_failure_removes_the_unique_part_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "a.nfo"
+    storage.atomic_write(target, b"old")
+    seen: list[Path] = []
+
+    def boom(src: object, dst: object) -> None:
+        seen.append(Path(str(src)))
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(storage.os, "replace", boom)
+    with pytest.raises(OSError):
+        storage.atomic_write(target, b"new")
+
+    assert target.read_bytes() == b"old"
+    assert list(target.parent.glob("*.part")) == []
+    assert len(seen) == 1
+    assert seen[0].parent == target.parent
+    assert seen[0].name.endswith(".part")
+    assert seen[0].name != "a.nfo.part"
+
+
+def test_concurrent_atomic_write_to_one_target_never_raises_or_leaves_parts(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "share" / "tvshow.nfo"
+    valid = [f"<tvshow><title>writer {i}</title></tvshow>".encode() for i in range(8)]
+    storage.atomic_write(target, valid[0])
+    barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+    violations: list[bytes] = []
+    done = threading.Event()
+
+    def writer(index: int) -> None:
+        try:
+            barrier.wait()
+            for _ in range(20):
+                storage.atomic_write(target, valid[index])
+        except BaseException as exc:  # noqa: BLE001 - the test records every failure
+            errors.append(exc)
+
+    def reader() -> None:
+        while not done.is_set():
+            snapshot = target.read_bytes()
+            if snapshot not in valid:
+                violations.append(snapshot)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    reader_thread = threading.Thread(target=reader)
+    reader_thread.start()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    done.set()
+    reader_thread.join(timeout=10)
+
+    assert errors == []
+    assert violations == []
+    assert target.read_bytes() in valid
+    assert list(target.parent.glob("*.part")) == []
 
 
 def test_remove_owned_file_deletes_inside_musicvideos_and_records_the_event(

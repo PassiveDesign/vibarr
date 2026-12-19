@@ -1,10 +1,11 @@
 """Atomic file placement, staging cleanup and Vibarr's own-file deletion rules.
 
 Every byte the application produces is written through :func:`atomic_write` or
-:func:`atomic_copy`: the payload is written to ``<final>.part`` in the *target* directory
-(same filesystem as the final path), fsynced, atomically renamed, then the directory is
-fsynced.  A final path is never written in place, so a crash leaves a ``.part`` file at worst —
-never a truncated video.
+:func:`atomic_copy`: the payload is written to a unique ``<final>.<random>.part`` temp name
+(for :func:`atomic_write`) or ``<final>.part`` (for :func:`atomic_copy`) in the *target*
+directory (same filesystem as the final path), fsynced, atomically renamed, then the
+directory is fsynced.  A final path is never written in place, so a crash leaves a ``.part``
+file at worst — never a truncated video.
 
 Startup cleanup removes orphaned ``*.part`` files from the music and music-videos trees and
 staging entries older than seven days.  In-flight ``.part`` files inside ``.staging`` are kept
@@ -28,6 +29,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -119,15 +121,22 @@ def _fsync_dir(directory: Path) -> None:
 
 
 def atomic_write(path: Path, data: bytes | str, *, mode: int = 0o644) -> Path:
-    """Write ``data`` to ``path`` atomically; return the final path."""
+    """Write ``data`` to ``path`` atomically; return the final path.
+
+    Each write gets its own ``<final>.<random>.part`` temp name in the target's directory
+    (``tempfile.mkstemp`` opens it ``O_EXCL``), so two concurrent writers to the same target
+    never share a temp file.  The temp file is removed on any failure; ``os.replace`` is the
+    only exposure of the final path.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + ".part")
     payload = data.encode("utf-8") if isinstance(data, str) else data
+    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".part", dir=path.parent)
+    part = Path(tmp_name)
 
     try:
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
         try:
             with os.fdopen(fd, "wb", closefd=True) as handle:
+                os.fchmod(handle.fileno(), mode)
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
