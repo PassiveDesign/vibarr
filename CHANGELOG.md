@@ -3,6 +3,37 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] — 2026-12-19
+
+### Added
+
+- `python -m vibarr.cli rename-share`: idempotent upgrade command that renames obtained files under
+  `VIBARR_MUSICVIDEOS_DIR` whose name ends in a Plex music-video type token (`-video`, …) to the tokenless share name,
+  renames their same-stem sidecars (`.nfo`, `.jpg`, `-fanart.jpg`, `-thumb.jpg`, `.description`, `.info.json`), updates
+  `video.path`, refuses paths outside the share (`outside`), reports a collision as `conflicts` without overwriting,
+  leaves a missing video's sidecars alone, never touches media content, prints one JSON line
+  (`checked/renamed/unchanged/missing/outside/conflicts`) and runs without a job row or network.
+
+### Changed
+
+- Files stored under `VIBARR_MUSICVIDEOS_DIR` (global mode and the stored file in symlink mode) are named
+  `<Artist> - <Song>.<ext>` with **no** Plex music-video type token — a Movies-type Music Videos library (Plex NFO
+  Movie) treats a trailing `-video` as a local-extra suffix and attached the file as an extra (or dropped it) instead
+  of showing it as a library item. No content type emits `-video` or a Plex Movies local-extra suffix in the share;
+  the type stays in the NFO and tags. NFO and Plex artwork stems follow the new name; `VIBARR_NFO_PROFILE` behaviour is
+  unchanged.
+- Inline-mode filenames and the symlink names in album folders are byte-for-byte unchanged (they keep `-video`).
+- The `file_placed` event's `token` and the dry-run plan's `token` are `""` for share placements.
+
+### Notes
+
+- `naming.sanitise` still preserves `-`, so a song title that literally ends in a type token keeps it; `rename-share`
+  treats a file whose name already equals the canonical share name as `unchanged`.
+- `rename-share` renames only files inside `VIBARR_MUSICVIDEOS_DIR`; symlink-mode links in album folders are not
+  repointed (relink or re-place them). The rename has no reverse command.
+- Plex's *Local Files for Movie Trailers and Extras* lists eight movie extra suffixes and does not name `-video`; the
+  trailing-`-video` drop in a movie library is forum-reported and was verified live against Plex Media Server 1.43.6.
+
 ## [0.5.0] — 2026-12-19
 
 ### Added
@@ -167,6 +198,7 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.6.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.6.0
 [0.5.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.5.0
 [0.4.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.4.0
 [0.3.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.3.0

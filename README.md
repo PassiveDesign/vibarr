@@ -21,12 +21,12 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.5.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.6.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
-which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section.
+which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged.
 
 ---
 
