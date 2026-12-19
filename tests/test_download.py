@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -25,7 +26,7 @@ from m3_fixtures import (
     stub_control,
 )
 
-from vibarr import download, faststart, nfo, series, storage
+from vibarr import download, faststart, nfo, series, storage, worker
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
@@ -1576,3 +1577,317 @@ def test_episode_nfo_failure_still_fails_the_video_job(
     assert not target.with_suffix(".nfo").exists()
     assert events(conn, "download_failed") != []
     conn.close()
+
+
+def _insert_completed_video(
+    conn: sqlite3.Connection,
+    video_id: str,
+    downloaded_at: str,
+    *,
+    path: str | None = None,
+) -> None:
+    """Insert one already-downloaded video row (artist 1) for the budget arithmetic."""
+    conn.execute(
+        "INSERT INTO video (video_id, artist_id, content_type, title, song_title, status, "
+        "decision, path, downloaded_at, created_at, updated_at) VALUES (?, 1, 'music_video', "
+        "?, 'Done', 'downloaded', 'approved', ?, ?, ?, ?)",
+        (video_id, f"Done {video_id}", path, downloaded_at, NOW, NOW),
+    )
+    conn.commit()
+
+
+def test_download_claim_budget_caps_by_completed_and_in_flight(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="20", VIBARR_CONCURRENCY="2")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    seed_library(
+        conn,
+        settings,
+        video_id=SECOND_ID,
+        song_title="Song Two",
+        track_filename="Artist One - Album One - 02 - Song Two.flac",
+    )
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = "2020-01-01T00:00:00Z"
+    for index in range(20):
+        _insert_completed_video(conn, f"bbbbbbbbb{index:02d}", recent)
+    conn.execute("UPDATE video SET downloaded_at = ? WHERE video_id = ?", (old, "bbbbbbbbb19"))
+    conn.commit()
+
+    budget = download.download_claim_budget(settings, conn)
+    assert budget.allowed == 1
+    assert budget.completed_last_hour == 19
+    assert budget.in_flight == 0
+    assert budget.concurrency == 2
+    assert budget.max_per_hour == 20
+    assert download.budget_exhausted(budget) is False
+
+    rolled = download.download_claim_budget(
+        settings, conn, moment=datetime.now(UTC) + timedelta(hours=2)
+    )
+    assert rolled.allowed == 2
+
+    conn.execute("UPDATE video SET downloaded_at = ? WHERE video_id = ?", (old, "bbbbbbbbb18"))
+    job_id = worker.enqueue(conn, "download", {"video_id": VIDEO_ID})
+    conn.execute("UPDATE job SET state = 'running' WHERE id = ?", (job_id,))
+    conn.commit()
+    partial = download.download_claim_budget(settings, conn)
+    assert partial.completed_last_hour == 18
+    assert partial.in_flight == 1
+    assert partial.allowed == 1
+    assert download.budget_exhausted(partial) is False
+
+    conn.execute("UPDATE video SET downloaded_at = ? WHERE video_id = ?", (recent, "bbbbbbbbb18"))
+    conn.commit()
+    spent = download.download_claim_budget(settings, conn)
+    assert spent.completed_last_hour == 19
+    assert spent.in_flight == 1
+    assert spent.allowed == 0
+    assert download.budget_exhausted(spent) is True
+
+    conn.execute("UPDATE job SET state = 'done' WHERE id = ?", (job_id,))
+    conn.execute("UPDATE video SET downloaded_at = ? WHERE video_id = ?", (recent, "bbbbbbbbb19"))
+    conn.commit()
+    full = download.download_claim_budget(settings, conn)
+    assert full.completed_last_hour == 20
+    assert full.in_flight == 0
+    assert full.allowed == 0
+    assert download.budget_exhausted(full) is True
+    conn.close()
+
+
+def test_sweep_claims_only_the_remaining_budget(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="20", VIBARR_CONCURRENCY="2")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    seed_library(
+        conn,
+        settings,
+        video_id=SECOND_ID,
+        song_title="Song Two",
+        track_filename="Artist One - Album One - 02 - Song Two.flac",
+    )
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    existing = tmp_path / "already-placed.mp4"
+    existing.write_bytes(b"placed")
+    for index in range(19):
+        _insert_completed_video(conn, f"bbbbbbbbb{index:02d}", recent, path=str(existing))
+
+    report = download.sweep(settings, conn)
+    assert report.new == 1
+    assert report.failed == {}
+    assert report.rate_limited is True
+    assert report.queued == 1
+    states = sorted(
+        str(row["state"]) for row in conn.execute("SELECT state FROM job WHERE type = 'download'")
+    )
+    assert states == ["done", "queued"]
+    statuses = sorted(
+        str(row["status"])
+        for row in conn.execute(
+            "SELECT status FROM video WHERE video_id IN (?, ?)", (VIDEO_ID, SECOND_ID)
+        )
+    )
+    assert statuses == ["downloaded", "queued"]
+    failed = conn.execute("SELECT COUNT(*) AS n FROM video WHERE status = 'failed'").fetchone()
+    assert failed is not None and int(failed["n"]) == 0
+    assert download.downloads_in_last_hour(conn) == 20
+    conn.close()
+
+
+def test_pool_hard_caps_downloads_per_hour_and_resumes_after_the_window(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="3", VIBARR_CONCURRENCY="2")
+    conn = connect(settings)
+    for index in range(10):
+        seed_library(
+            conn,
+            settings,
+            video_id=f"aaaaaaaaa{index:02d}",
+            song_title=f"Song {index:02d}",
+            track_filename=f"Artist One - Album One - {index:02d} - Song {index:02d}.flac",
+        )
+    enqueued = download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    assert len(enqueued) == 10
+    conn.close()
+    caplog.set_level(logging.INFO)
+    base = datetime.now(UTC)
+    state = {"moment": base}
+    pool = download.DownloadPool(settings, poll_interval_s=0.05, clock=lambda: state["moment"])
+
+    def snapshot() -> dict[str, int]:
+        observe = connect(settings)
+        try:
+            cutoff = (state["moment"] - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            completed_row = observe.execute(
+                "SELECT COUNT(*) AS n FROM video WHERE downloaded_at IS NOT NULL "
+                "AND downloaded_at >= ?",
+                (cutoff,),
+            ).fetchone()
+            running_row = observe.execute(
+                "SELECT COUNT(*) AS n FROM job WHERE type = 'download' AND state = 'running'"
+            ).fetchone()
+            states = {
+                str(row["state"]): int(row["n"])
+                for row in observe.execute(
+                    "SELECT state, COUNT(*) AS n FROM job WHERE type = 'download' GROUP BY state"
+                )
+            }
+            return {
+                "completed": int(completed_row["n"]) if completed_row is not None else 0,
+                "running": int(running_row["n"]) if running_row is not None else 0,
+                "done": states.get("done", 0),
+                "queued": states.get("queued", 0),
+                "failed": states.get("failed", 0) + states.get("dead", 0),
+            }
+        finally:
+            observe.close()
+
+    pool.start()
+    try:
+        deadline = time.monotonic() + 60
+        at_spend = snapshot()
+        while time.monotonic() < deadline:
+            at_spend = snapshot()
+            assert at_spend["completed"] + at_spend["running"] <= 3
+            if at_spend["done"] == 3 and at_spend["running"] == 0:
+                break
+            time.sleep(0.05)
+        assert at_spend["done"] == 3
+        assert at_spend["queued"] == 7
+        assert at_spend["failed"] == 0
+        observe = connect(settings)
+        try:
+            assert download.in_flight_downloads(observe) == 0
+        finally:
+            observe.close()
+        records = [
+            record
+            for record in caplog.records
+            if getattr(record, "event", None) == "download_budget_spent"
+        ]
+        assert records, "the pool must log download_budget_spent when the budget is spent"
+        record = records[-1]
+        assert record.max_downloads_per_hour == 3
+        assert record.concurrency == 2
+        assert record.poll_interval_s == 0.05
+        assert record.completed_last_hour + record.in_flight >= 3
+
+        state["moment"] = base + timedelta(hours=2)
+        deadline = time.monotonic() + 60
+        resumed = snapshot()
+        while time.monotonic() < deadline:
+            resumed = snapshot()
+            assert resumed["completed"] + resumed["running"] <= 3
+            if resumed["done"] == 10 and resumed["queued"] == 0:
+                break
+            time.sleep(0.05)
+        assert resumed["done"] == 10
+        assert resumed["queued"] == 0
+        assert resumed["failed"] == 0
+    finally:
+        pool.stop()
+
+
+def test_pool_claims_nothing_while_paused(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="20", VIBARR_CONCURRENCY="2")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    seed_library(
+        conn,
+        settings,
+        video_id=SECOND_ID,
+        song_title="Song Two",
+        track_filename="Artist One - Album One - 02 - Song Two.flac",
+    )
+    download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    download.set_paused(conn, True)
+    conn.close()
+
+    pool = download.DownloadPool(settings, poll_interval_s=0.05)
+    pool.start()
+    try:
+        time.sleep(0.3)
+        observe = connect(settings)
+        try:
+            states = [
+                str(row["state"])
+                for row in observe.execute("SELECT state FROM job WHERE type = 'download'")
+            ]
+            assert states == ["queued", "queued"]
+            downloading = observe.execute(
+                "SELECT COUNT(*) AS n FROM video WHERE status = 'downloading'"
+            ).fetchone()
+            assert downloading is not None and int(downloading["n"]) == 0
+            assert events(observe, "file_placed") == []
+            download.set_paused(observe, False)
+        finally:
+            observe.close()
+
+        deadline = time.monotonic() + 30
+        done = downloaded = 0
+        while time.monotonic() < deadline:
+            observe = connect(settings)
+            try:
+                done_row = observe.execute(
+                    "SELECT COUNT(*) AS n FROM job WHERE type = 'download' AND state = 'done'"
+                ).fetchone()
+                video_row = observe.execute(
+                    "SELECT COUNT(*) AS n FROM video WHERE status = 'downloaded'"
+                ).fetchone()
+                done = int(done_row["n"]) if done_row is not None else 0
+                downloaded = int(video_row["n"]) if video_row is not None else 0
+            finally:
+                observe.close()
+            if done == 2 and downloaded == 2:
+                break
+            time.sleep(0.05)
+        assert done == 2 and downloaded == 2
+
+        conn = connect(settings)
+        try:
+            seed_library(
+                conn,
+                settings,
+                video_id="aaaaaaaaaa3",
+                song_title="Song Three",
+                track_filename="Artist One - Album One - 03 - Song Three.flac",
+                status="discovered",
+                decision="approved",
+            )
+            download.set_paused(conn, True)
+            third = download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+            assert len(third) == 1
+        finally:
+            conn.close()
+        time.sleep(0.3)
+        observe = connect(settings)
+        try:
+            row = observe.execute("SELECT state FROM job WHERE id = ?", (third[0],)).fetchone()
+            assert row is not None and row["state"] == "queued"
+            video = observe.execute(
+                "SELECT status FROM video WHERE video_id = 'aaaaaaaaaa3'"
+            ).fetchone()
+            assert video is not None and video["status"] == "queued"
+            assert len(events(observe, "file_placed")) == 2
+            download.set_paused(observe, False)
+        finally:
+            observe.close()
+        deadline = time.monotonic() + 30
+        done = 0
+        while time.monotonic() < deadline:
+            observe = connect(settings)
+            try:
+                done_row = observe.execute(
+                    "SELECT COUNT(*) AS n FROM job WHERE type = 'download' AND state = 'done'"
+                ).fetchone()
+                done = int(done_row["n"]) if done_row is not None else 0
+            finally:
+                observe.close()
+            if done == 3:
+                break
+            time.sleep(0.05)
+        assert done == 3
+    finally:
+        pool.stop()

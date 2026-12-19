@@ -556,6 +556,61 @@ def rate_limit_reached(
     return downloads_in_last_hour(conn, moment) >= settings.max_downloads_per_hour
 
 
+BUDGET_LOG_INTERVAL_S: Final[float] = 300.0
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimBudget:
+    """How many download jobs may be claimed now, and the numbers behind it."""
+
+    allowed: int
+    completed_last_hour: int
+    in_flight: int
+    concurrency: int
+    max_per_hour: int
+
+
+def in_flight_downloads(conn: sqlite3.Connection) -> int:
+    """Download job rows currently ``running`` (claimed by the pool or a CLI sweep)."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM job WHERE type = 'download' AND state = 'running'"
+    ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def download_claim_budget(
+    settings: Settings, conn: sqlite3.Connection, moment: datetime | None = None
+) -> ClaimBudget:
+    """Exact number of download jobs that may be claimed now.
+
+    ``allowed = min(concurrency - in_flight, max_downloads_per_hour - completed_last_hour
+    - in_flight)`` clamped at 0; ``max_downloads_per_hour <= 0`` means no hourly budget
+    (free slots only).  Shared by :meth:`DownloadPool.run` and :func:`sweep`.
+    """
+    completed = downloads_in_last_hour(conn, moment)
+    in_flight = in_flight_downloads(conn)
+    free_slots = settings.concurrency - in_flight
+    if settings.max_downloads_per_hour <= 0:
+        allowed = free_slots
+    else:
+        allowed = min(free_slots, settings.max_downloads_per_hour - completed - in_flight)
+    return ClaimBudget(
+        allowed=max(0, allowed),
+        completed_last_hour=completed,
+        in_flight=in_flight,
+        concurrency=settings.concurrency,
+        max_per_hour=settings.max_downloads_per_hour,
+    )
+
+
+def budget_exhausted(budget: ClaimBudget) -> bool:
+    """True when completed-in-window plus in-flight has committed the whole hourly budget."""
+    return (
+        budget.max_per_hour > 0
+        and budget.completed_last_hour + budget.in_flight >= budget.max_per_hour
+    )
+
+
 # --------------------------------------------------------------------------- placement
 
 
@@ -1592,7 +1647,11 @@ def sweep(
     imvdb_adapter: DirectorSource | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> SweepReport:
-    """Run the download queue to exhaustion, honouring pause, quiet hours and the rate cap."""
+    """Run the download queue to exhaustion, honouring pause, quiet hours and the rate cap.
+
+    The claim batch is the exact remainder from :func:`download_claim_budget` (completed
+    downloads in the rolling hour plus download jobs in flight are counted before claiming).
+    """
     storage.cleanup_partial_files(settings, conn)
     reset_interrupted(conn)
 
@@ -1623,16 +1682,18 @@ def sweep(
     paused_flag = quiet = rate_limited = False
 
     while queue:
+        moment = clock() if clock else None
         if paused(conn):
             paused_flag = True
             break
-        if within_quiet_hours(settings, clock() if clock else None):
+        if within_quiet_hours(settings, moment):
             quiet = True
             break
-        if rate_limit_reached(settings, conn, clock() if clock else None):
-            rate_limited = True
+        budget = download_claim_budget(settings, conn, moment)
+        if budget.allowed <= 0:
+            rate_limited = budget_exhausted(budget)
             break
-        batch: list[tuple[int, str]] = _claimed_download_jobs(conn, settings.concurrency)
+        batch: list[tuple[int, str]] = _claimed_download_jobs(conn, budget.allowed)
         if not batch:
             break
         with ThreadPoolExecutor(max_workers=settings.concurrency) as pool:
@@ -1740,9 +1801,15 @@ class DownloadPool(threading.Thread):
     """Background thread that claims ``download`` jobs and runs ``concurrency`` at a time.
 
     Pacing (global pause, quiet hours, rolling hourly cap) is checked before every claim, so
-    the queue drains at the configured rate.  :meth:`stop` stops claiming immediately, waits
-    up to ``VIBARR_DRAIN_TIMEOUT_S`` for in-flight subprocesses and only then terminates them
-    — a terminated download leaves its ``.part`` in staging and resumes on the next run.
+    the queue drains at the configured rate.  The hourly cap is a hard cap: before claiming,
+    the pool counts completed downloads in the rolling hour plus download jobs in flight and
+    claims at most ``min(concurrency - in_flight, max_downloads_per_hour -
+    completed_last_hour - in_flight)``; when no budget or no slot is free it waits on the
+    poll interval, leaves the remainder ``queued`` (never failing them) and resumes as the
+    rolling window frees budget, logging ``download_budget_spent`` while it waits.
+    :meth:`stop` stops claiming immediately, waits up to ``VIBARR_DRAIN_TIMEOUT_S`` for
+    in-flight subprocesses and only then terminates them — a terminated download leaves its
+    ``.part`` in staging and resumes on the next run.
     """
 
     def __init__(
@@ -1752,18 +1819,21 @@ class DownloadPool(threading.Thread):
         poll_interval_s: float = worker.POLL_INTERVAL_S,
         adapter: YtDlpAdapter | None = None,
         ffmpeg_runner: Runner | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         super().__init__(name="vibarr-downloads", daemon=True)
         self._settings = settings
         self._poll_interval_s = poll_interval_s
         self._adapter = adapter
         self._ffmpeg_runner = ffmpeg_runner
+        self._clock = clock
         self._stop_event = threading.Event()
         self._executor = ThreadPoolExecutor(
             max_workers=settings.concurrency, thread_name_prefix="vibarr-dl"
         )
         self._futures: set[Future[DownloadOutcome]] = set()
         self._lock = threading.Lock()
+        self._budget_wait_logged_at: float | None = None
 
     def run(self) -> None:
         """Claim and run download jobs until :meth:`stop` is called."""
@@ -1771,15 +1841,26 @@ class DownloadPool(threading.Thread):
         conn = db.connect(self._settings.db_path)
         try:
             while not self._stop_event.is_set():
-                if (
-                    paused(conn)
-                    or within_quiet_hours(self._settings)
-                    or rate_limit_reached(self._settings, conn)
-                ):
+                moment = self._clock() if self._clock is not None else None
+                if paused(conn) or within_quiet_hours(self._settings, moment):
                     self._stop_event.wait(self._poll_interval_s)
                     continue
+                if self._pending() >= self._settings.concurrency:
+                    self._stop_event.wait(self._poll_interval_s)
+                    continue
+                budget = download_claim_budget(self._settings, conn, moment)
+                if budget.allowed <= 0:
+                    if budget_exhausted(budget):
+                        self._log_budget_spent(budget)
+                    self._stop_event.wait(self._poll_interval_s)
+                    continue
+                limit = min(budget.allowed, self._settings.concurrency - self._pending())
+                if limit <= 0:
+                    self._stop_event.wait(self._poll_interval_s)
+                    continue
+                self._budget_wait_logged_at = None
                 try:
-                    batch = _claimed_download_jobs(conn, self._settings.concurrency)
+                    batch = _claimed_download_jobs(conn, limit)
                 except sqlite3.Error:
                     logger.exception(
                         "download pool could not claim jobs", extra={"event": "pool_error"}
@@ -1804,6 +1885,27 @@ class DownloadPool(threading.Thread):
                     future.add_done_callback(self._discard)
         finally:
             conn.close()
+
+    def _log_budget_spent(self, budget: ClaimBudget) -> None:
+        """Log (at most once per ``BUDGET_LOG_INTERVAL_S``) that the hourly budget is spent."""
+        now = time.monotonic()
+        if (
+            self._budget_wait_logged_at is not None
+            and now - self._budget_wait_logged_at < BUDGET_LOG_INTERVAL_S
+        ):
+            return
+        self._budget_wait_logged_at = now
+        logger.info(
+            "hourly download budget spent; leaving queued download jobs for the rolling window",
+            extra={
+                "event": "download_budget_spent",
+                "completed_last_hour": budget.completed_last_hour,
+                "in_flight": budget.in_flight,
+                "max_downloads_per_hour": budget.max_per_hour,
+                "concurrency": budget.concurrency,
+                "poll_interval_s": self._poll_interval_s,
+            },
+        )
 
     def _discard(self, future: Future[DownloadOutcome]) -> None:
         with self._lock:
