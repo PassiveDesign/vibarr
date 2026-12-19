@@ -379,9 +379,13 @@ def write_series_sidecars(
     (episode art), ``<show>/tvshow.nfo``, and when a thumbnail exists and the file is absent
     ``<show>/poster.jpg``, ``<show>/fanart.jpg`` and ``<show>/Season 01/Season01.jpg`` (an
     existing show or season image is never replaced).  Every text file is byte-compared
-    through ``_write_if_changed``, so a second identical run returns ``()``.  Nothing is ever
-    deleted, media files are never touched and no network call is made.  Raises
-    :class:`ValueError` before writing anything when ``target`` is not in the series layout.
+    through ``_write_if_changed``, so a second identical run returns ``()``.  The per-episode
+    writes raise on failure (a per-video NFO failure fails the video job); the show-level
+    writes (``tvshow.nfo`` and the three show/season art files) are best-effort: a failure is
+    logged as ``show_sidecar_failed`` and the next writer or ``nfo-refresh`` repairs it.
+    Nothing is ever deleted, media files are never touched and no network call is made.
+    Raises :class:`ValueError` before writing anything when ``target`` is not in the series
+    layout.
     """
     if not _is_series_layout(settings, target):
         raise ValueError(f"plex-series sidecars need <share>/<show>/Season 01/<episode>: {target}")
@@ -407,8 +411,15 @@ def write_series_sidecars(
             written.append(episode_art)
     show_dir = target.parent.parent
     show_nfo = show_dir / SERIES_SHOW_NFO
-    if _write_if_changed(show_nfo, show_nfo_xml(series.show_meta(conn, artist_id)).encode("utf-8")):
-        written.append(show_nfo)
+    try:
+        changed = _write_if_changed(
+            show_nfo, show_nfo_xml(series.show_meta(conn, artist_id)).encode("utf-8")
+        )
+    except OSError as exc:
+        _show_sidecar_failed(artist_id, show_nfo, exc)
+    else:
+        if changed:
+            written.append(show_nfo)
     if thumb_bytes is not None:
         for art in (
             show_dir / SERIES_SHOW_POSTER,
@@ -417,7 +428,11 @@ def write_series_sidecars(
         ):
             if art.exists():
                 continue
-            storage.atomic_write(art, thumb_bytes)
+            try:
+                storage.atomic_write(art, thumb_bytes)
+            except OSError as exc:
+                _show_sidecar_failed(artist_id, art, exc)
+                continue
             written.append(art)
     return tuple(written)
 
@@ -498,6 +513,20 @@ def _write_if_changed(target: Path, data: bytes) -> bool:
         pass
     storage.atomic_write(target, data)
     return True
+
+
+def _show_sidecar_failed(artist_id: int, path: Path, exc: OSError) -> None:
+    """Log one best-effort show-level sidecar failure; the next writer or nfo-refresh repairs."""
+    logger.warning(
+        "could not write a show-level sidecar; the next writer or nfo-refresh repairs it",
+        extra={
+            "event": "show_sidecar_failed",
+            "artist_id": artist_id,
+            "path": str(path),
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:500],
+        },
+    )
 
 
 def _sibling_info_json(video_path: Path) -> dict[str, object]:

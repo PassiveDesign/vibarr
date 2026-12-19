@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
 from m3_fixtures import NOW, connect, m3_settings, mp4_bytes, seed_library
 
-from vibarr import download, nfo, series
+from vibarr import db, download, nfo, series
 from vibarr.config import Settings
 
 THUMB_BYTES = b"\xff\xd8\xff\xe0fixture-thumb"
@@ -349,6 +350,67 @@ def test_write_series_sidecars_refuses_a_target_outside_the_season_layout(tmp_pa
         assert isinstance(excinfo.value, ValueError)
         assert not target.with_suffix(".nfo").exists()
         assert not (target.parent.parent / "tvshow.nfo").exists()
+    conn.close()
+
+
+def test_concurrent_write_series_sidecars_for_the_same_show_never_raises(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    target_one = _seed_series_video(conn, settings, episode_number=1)
+    target_two = _seed_series_video(
+        conn,
+        settings,
+        video_id="aaaaaaaaaa2",
+        song="Song Two",
+        episode_number=2,
+    )
+    video_one = download.load_video(conn, "aaaaaaaaaa1")
+    video_two = download.load_video(conn, "aaaaaaaaaa2")
+    meta_one = series.placed_metadata(video_one, target_one)
+    meta_two = series.placed_metadata(video_two, target_two)
+    media_one = target_one.read_bytes()
+    media_two = target_two.read_bytes()
+    thumb = tmp_path / "thumb.jpg"
+    thumb.write_bytes(THUMB_BYTES)
+    pairs = ((target_one, meta_one), (target_two, meta_two))
+    show_dir = target_one.parent.parent
+    barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+
+    def writer(index: int) -> None:
+        thread_conn = db.connect(settings.db_path)
+        try:
+            barrier.wait()
+            for step in range(5):
+                target, meta = pairs[(index + step) % 2]
+                nfo.write_series_sidecars(settings, thread_conn, 1, target, meta, thumb)
+        except BaseException as exc:  # noqa: BLE001 - the test records every failure
+            errors.append(exc)
+        finally:
+            thread_conn.close()
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    expected_show = nfo.show_nfo_xml(series.show_meta(conn, 1)).encode("utf-8")
+    assert (show_dir / "tvshow.nfo").read_bytes() == expected_show
+    for art in (
+        show_dir / "poster.jpg",
+        show_dir / "fanart.jpg",
+        target_one.parent / "Season01.jpg",
+    ):
+        assert art.read_bytes() == THUMB_BYTES
+    for target, title in ((target_one, "Song One"), (target_two, "Song Two")):
+        document = ElementTree.fromstring(target.with_suffix(".nfo").read_text(encoding="utf-8"))
+        assert document.findtext("title") == title
+    assert list(target_one.parent.parent.rglob("*.part")) == []
+    assert list(target_one.parent.rglob("*.part")) == []
+    assert target_one.read_bytes() == media_one
+    assert target_two.read_bytes() == media_two
     conn.close()
 
 

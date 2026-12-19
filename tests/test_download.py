@@ -7,6 +7,7 @@ Every test drives the real subprocess path with the hand-written stub binary in
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -24,7 +25,7 @@ from m3_fixtures import (
     stub_control,
 )
 
-from vibarr import download, faststart, storage
+from vibarr import download, faststart, nfo, series, storage
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
@@ -1470,4 +1471,108 @@ def test_series_dry_run_preview_matches_the_written_path(tmp_path: Path) -> None
 
     outcome = download.download_video(settings, conn, VIDEO_ID)
     assert outcome.path == previewed
+    conn.close()
+
+
+def test_show_sidecar_failure_does_not_fail_the_video_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    caplog.set_level(logging.INFO)
+    original = storage.atomic_write
+
+    def flaky(path: Path, data: bytes | str, *, mode: int = 0o644) -> Path:
+        if path.name == "tvshow.nfo":
+            raise OSError("simulated show sidecar failure")
+        return original(path, data, mode=mode)
+
+    monkeypatch.setattr(storage, "atomic_write", flaky)
+    report = download.sweep(settings, conn)
+    assert report.new == 1
+    assert report.failed == {}
+    video = conn.execute(
+        "SELECT status, path FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert video is not None
+    assert video["status"] == "downloaded"
+    target = Path(str(video["path"]))
+    assert target.is_file()
+    job = conn.execute("SELECT state FROM job WHERE type = 'download'").fetchone()
+    assert job is not None and job["state"] == "done"
+    show_dir = settings.musicvideos_dir / "Adele"
+    assert target.with_suffix(".nfo").is_file()
+    assert target.with_suffix(".jpg").is_file()
+    assert (show_dir / "poster.jpg").is_file()
+    assert (show_dir / "fanart.jpg").is_file()
+    assert (target.parent / "Season01.jpg").is_file()
+    assert not (show_dir / "tvshow.nfo").exists()
+    records = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "show_sidecar_failed"
+    ]
+    assert len(records) == 1
+    record = records[0]
+    assert record.artist_id == 1
+    assert record.path == str(show_dir / "tvshow.nfo")
+    assert record.error_type == "OSError"
+
+    monkeypatch.undo()
+    repaired = nfo.write_series_sidecars(
+        settings,
+        conn,
+        1,
+        target,
+        series.placed_metadata(download.load_video(conn, VIDEO_ID), target),
+        None,
+    )
+    assert repaired == (show_dir / "tvshow.nfo",)
+    assert (show_dir / "tvshow.nfo").is_file()
+    conn.close()
+
+
+def test_episode_nfo_failure_still_fails_the_video_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(
+        conn,
+        settings,
+        artist_name="Adele",
+        video_id=VIDEO_ID,
+        song_title="Chasing Pavements",
+        track_filename="Adele - Album One - 01 - Chasing Pavements.flac",
+    )
+    original = storage.atomic_write
+
+    def flaky(path: Path, data: bytes | str, *, mode: int = 0o644) -> Path:
+        if path.parent.name == "Season 01" and path.suffix == ".nfo":
+            raise OSError("simulated episode nfo failure")
+        return original(path, data, mode=mode)
+
+    monkeypatch.setattr(storage, "atomic_write", flaky)
+    download.sweep(settings, conn)
+    row = conn.execute(
+        "SELECT status, error_message FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert row is not None
+    assert row["status"] == "failed"
+    assert "OSError" in str(row["error_message"])
+    job = conn.execute("SELECT state FROM job WHERE type = 'download'").fetchone()
+    assert job is not None and job["state"] in {"failed", "dead"}
+    target = (
+        settings.musicvideos_dir / "Adele" / "Season 01" / "Adele - S01E01 - Chasing Pavements.mp4"
+    )
+    assert not target.with_suffix(".nfo").exists()
+    assert events(conn, "download_failed") != []
     conn.close()
