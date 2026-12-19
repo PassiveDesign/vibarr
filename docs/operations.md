@@ -54,7 +54,7 @@ every yt-dlp invocation — the first attempt and the `tv_embedded` bot-check re
 `POST /get_pot` and logs `Generating a <context> PO Token for <client> client via bgutil HTTP server`. When the
 variable is empty, Vibarr passes `--extractor-args youtubepot-bgutilhttp:disable=true`, so the plugin is listed
 `bgutil:http-2.0.2 (external, unavailable)` and never probes `127.0.0.1:4416`. No token is ever logged or stored
-by Vibarr. Health check: `curl -sS http://<provider-host>:4416/ping` → `{"server_uptime":…,"version":"2.0.2"}`.
+by Vibarr. The image also bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0 — `docs/DECISIONS.md` 49), which yt-dlp needs to solve YouTube's `n` challenge; without them a download fails `no_stream` with `n challenge solving failed`. Health check: `curl -sS http://<provider-host>:4416/ping` → `{"server_uptime":…,"version":"2.0.2"}`.
 
 **2. Player-client fallback (on by default).** With `VIBARR_YTDLP_PLAYER_CLIENT=auto` the first attempt uses
 yt-dlp's normal client, exactly as before. If — and only if — the run classifies as `bot_check`, Vibarr retries
@@ -216,7 +216,7 @@ docker exec vibarr python -m vibarr.cli upgrade-ytdlp --version 2026.12.06
 ```
 
 It installs under `<config>/tools` and takes effect on the next download; the version used for each download is
-recorded on the video row, so a regression is attributable.
+recorded on the video row, so a regression is attributable. `upgrade-ytdlp` installs only `yt-dlp` into `<config>/tools`; the image's `yt-dlp-ejs` solver is not in that venv, so a self-upgraded yt-dlp can fail `no_stream` with `n challenge solving failed` — install a matching solver into the same venv (`docker exec vibarr /config/tools/bin/pip install yt-dlp-ejs==0.9.0`) or go back to the image's bundled yt-dlp.
 
 Restarting mid-queue is safe: jobs are re-queued, staging files resume, and the archive prevents a second
 download of a file that already landed.

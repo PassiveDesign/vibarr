@@ -60,6 +60,7 @@ will fail with a clear error.
 | Job failed | `removed` | the video is gone; reject it |
 | Job failed | `age_gated` | cookies from a signed-in session |
 | Job failed | `no_stream` | no H.264/AAC stream to fetch; Vibarr does not transcode |
+| Job failed with `n challenge solving failed` or "Only images are available" in the log | `no_stream` | yt-dlp's YouTube `n` challenge needs the EJS solver scripts; the current image (v0.6.1+) bundles `yt-dlp-ejs` 0.9.0 — run the current image and **Retry** the video. If yt-dlp was installed outside the image by `python -m vibarr.cli upgrade-ytdlp`, that tools venv has no solver: `docker exec vibarr /config/tools/bin/pip install yt-dlp-ejs==0.9.0` (version must match what that yt-dlp expects) or go back to the image's bundled yt-dlp |
 | Downloads stop with `rate limited` | hourly cap reached | `VIBARR_MAX_DOWNLOADS_PER_HOUR`, or wait |
 | Downloads stop during the night | `VIBARR_QUIET_HOURS` window | expected |
 | Second sweep re-downloads something | the placed file is gone or was moved by hand | restore it, or reset the row's `path`; the yt-dlp archive still prevents a re-download when the staging entry is intact |

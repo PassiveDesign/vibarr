@@ -206,9 +206,9 @@ were open, what was decided, and what it costs. The three decisions the brief se
     the loopback provider. The plugin is GPL-3.0 and installed as an external dependency into `/opt/venv` only:
     nothing is copied into or linked into the MIT tree (`THIRD_PARTY_NOTICES.md`). Deno 2.9.8 is copied from
     the official `denoland/deno:bin-2.9.8` image to `/usr/local/bin/deno`; `HOME=/tmp` and `DENO_DIR=/tmp/deno`
-    give the dropped uid a writable cache. `yt-dlp-ejs` is not bundled (it lives in yt-dlp's `default` extra);
-    the JS runtime is listed by yt-dlp and the PO-token flow does not depend on EJS — recorded as a known
-    limitation. The `tv_embedded` fallback is preserved as behaviour even though yt-dlp 2026.12.06 removed that
+    give the dropped uid a writable cache. `yt-dlp-ejs` was not bundled before v0.6.1 (it lives in yt-dlp's `default`
+    extra); the JS runtime is listed by yt-dlp and the PO-token flow does not depend on EJS — since
+    v0.6.1 the image pins it explicitly, see 49. The `tv_embedded` fallback is preserved as behaviour even though yt-dlp 2026.12.06 removed that
     client. Image size note per A9: local `docker image inspect` could not be run in the coder environment
     (docker commands are denied there); the post-Deno size is enforced by the CI image-size budget and the CI
     build result is recorded in the release handoff.
@@ -307,3 +307,8 @@ were open, what was decided, and what it costs. The three decisions the brief se
     runs without a job row or network. Edge cases recorded: a song title that literally ends in a type token is kept
     as typed by `sanitise` and `rename-share` treats a file whose name equals the canonical share name as unchanged;
     symlink-mode inline links are not repointed (paths outside the share are never touched).
+
+
+## Image packaging
+
+49. **The image pins `yt-dlp-ejs` 0.9.0 next to yt-dlp 2026.12.06 instead of using `yt-dlp[default]`.** yt-dlp 2026.12.06 solves YouTube's `n` challenge with external EJS scripts, and bare `yt-dlp==2026.12.06` has `dependencies = []` — so the v0.6.0 image shipped without them, and on a live v0.6.0 test (2026-12-19) both re-downloads failed `no_stream` with `n challenge solving failed … challenge solver script distribution installed … yt-dlp/yt-dlp/wiki/EJS`; installing `yt-dlp-ejs` 0.9.0 into the running container fixed both. yt-dlp 2026.12.06's `default` extra pins `yt-dlp-ejs==0.9.0` too (research findings §1.1), and its built-in EJS provider accepts only the vendored version's scripts — a major.minor match plus a SHA3-512 hash gate, `vendor.VERSION = '0.9.0'` (findings §2.3) — so the solver version is not a free choice. Chosen: keep `yt-dlp==2026.12.06` and add an explicit `yt-dlp-ejs==0.9.0` to the same `pip install` (findings §1.1/§5). `yt-dlp[default]` would also pull seven other distributions — `brotli`/`brotlicffi`, `certifi`, `mutagen`, `pycryptodomex`, `requests`, `urllib3`, `websockets`, two of them unpinned (findings §0.2) — grow the image for nothing Vibarr uses, and hide the solver version behind yt-dlp's own extra so a yt-dlp bump would change it silently (findings §5). Costs: a future yt-dlp bump must move both pins together; the CI `build` job catches a stale solver by asserting inside the built image that `importlib.metadata.version('yt-dlp-ejs') == '0.9.0'`, `yt_dlp_ejs.version == '0.9.0'`, `yt_dlp_ejs.yt.solver.lib`/`core` are callable, `'yt_dlp_ejs' in yt_dlp.dependencies.available_dependencies` (findings §3.1), and that `deno --version` reports 2.9.8; `tests/test_packaging.py` asserts the Dockerfile pins and the CI step offline. `yt-dlp-ejs` 0.9.0 is Unlicense with MIT (astring) and ISC (meriyah) parts, installed unmodified into `/opt/venv` (`THIRD_PARTY_NOTICES.md`; findings §2.1). `upgrade-ytdlp` installs only `yt-dlp` into `<config>/tools` and carries no solver — documented in `docs/operations.md` §7.

@@ -26,7 +26,7 @@ in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-cl
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
-which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged.
+which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged. v0.6.1 bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0) in the image so YouTube's `n` challenge is solved without a manual `pip install`.
 
 ---
 
@@ -42,14 +42,14 @@ which lists every artist with its known music videos marked obtained or not. v0.
 | A bgutil PO-token HTTP provider (optional) | if you run one (e.g. a TubeArchivist-style sidecar on port 4416), point `VIBARR_POT_PROVIDER_URL` at it; without one Vibarr behaves as before and the bundled plugin is disabled |
 
 ffmpeg and ffprobe are inside the image. You do not need Python, yt-dlp or a scheduled job — the worker and the
-schedulers run in the container.
+schedulers run in the container. The image also bundles Deno 2.9.8 and yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0): nothing — not Python, not yt-dlp, not the solver — is installed at runtime.
 
 The `VIBARR_YTDLP_PLAYER_CLIENT=auto` fallback retries a bot-checked download once with YouTube's embedded player
 client, which occasionally works without credentials. Expect it to be the exception: on a live Unraid install it
 was refused for every video tested but one.
 
 Vibarr's image now bundles Deno 2.9.8 and the `bgutil-ytdlp-pot-provider` 2.0.2 plugin (GPL-3.0, an external
-dependency — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). Set `VIBARR_POT_PROVIDER_URL` to an external
+dependency — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)). It also bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0), which yt-dlp 2026.12.06 needs to solve YouTube's `n` challenge — without them a download fails `no_stream` with `n challenge solving failed` (`docs/DECISIONS.md` 49). Set `VIBARR_POT_PROVIDER_URL` to an external
 bgutil HTTP provider and every download attempt (including the `tv_embedded` bot-check retry) asks that provider
 for PO tokens. Left empty, Vibarr passes `youtubepot-bgutilhttp:disable=true`, so the plugin never probes
 `127.0.0.1:4416`. Cookies remain the documented fallback; see [`docs/operations.md` §2](docs/operations.md).
