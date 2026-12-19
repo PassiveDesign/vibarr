@@ -3,6 +3,33 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] — 2026-12-19
+
+### Fixed
+
+- The image now bundles yt-dlp's EJS challenge-solver scripts: `yt-dlp-ejs==0.9.0` is installed alongside
+  `yt-dlp==2026.12.06` in `/opt/venv`. Without them yt-dlp 2026.12.06 cannot solve YouTube's `n` challenge —
+  downloads failed with `n challenge solving failed` and Vibarr recorded `no_stream` (`Requested format is not
+  available`) after its attempts; installing `yt-dlp-ejs` 0.9.0 into the running v0.6.0 container made the same
+  re-downloads succeed.
+
+### Changed
+
+- The CI `build` job asserts the built image carries the solver (`importlib.metadata.version('yt-dlp-ejs') ==
+  '0.9.0'`, `import yt_dlp_ejs`, `yt_dlp_ejs.version == '0.9.0'`, the `lib`/`core` solver callables,
+  `'yt_dlp_ejs' in yt_dlp.dependencies.available_dependencies`) and that `deno --version` reports 2.9.8. The
+  existing `/api/health`, uid-1000 and 400 MB image-size checks are unchanged.
+- `tests/test_packaging.py` asserts the Dockerfile pins (`yt-dlp==2026.12.06`, `yt-dlp-ejs==0.9.0`, Deno 2.9.8,
+  the bgutil commit), the CI guard step and the `THIRD_PARTY_NOTICES.md` entry.
+
+### Notes
+
+- No application behaviour change: yt-dlp, Deno 2.9.8, the bgutil plugin commit, env vars, DB schema, naming/NFO
+  behaviour and Plex settings are unchanged. Only the release version string moved (0.6.1).
+- `yt-dlp[default]==2026.12.06` would have installed `yt-dlp-ejs==0.9.0` plus seven other distributions (two
+  unpinned); the explicit pin keeps the image minimal and makes the solver version visible (`docs/DECISIONS.md` 49).
+- `python -m vibarr.cli upgrade-ytdlp` installs only yt-dlp into `<config>/tools` and carries no solver.
+
 ## [0.6.0] — 2026-12-19
 
 ### Added
@@ -198,6 +225,7 @@ First release. One container that turns the artists in a Lidarr library into Ple
   host to videos in Plex.
 - `docs/`: Plex integration, operations, troubleshooting, decisions.
 
+[0.6.1]: https://github.com/passivedesign/vibarr/releases/tag/v0.6.1
 [0.6.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.6.0
 [0.5.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.5.0
 [0.4.0]: https://github.com/passivedesign/vibarr/releases/tag/v0.4.0
