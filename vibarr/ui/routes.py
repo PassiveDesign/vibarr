@@ -27,6 +27,7 @@ from vibarr.config import Settings
 from vibarr.models import ChannelRole
 
 router = APIRouter(prefix="/ui")
+redirect_router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 _basic = HTTPBasic(auto_error=False)
 _ROLES: dict[str, ChannelRole] = {
@@ -486,3 +487,11 @@ def dryrun_page(request: Request) -> HTMLResponse:
         "total": len(entries),
     }
     return templates.TemplateResponse(request=request, name="dryrun.html", context=context)
+
+
+@redirect_router.get("/", include_in_schema=False)
+@redirect_router.get("/ui", include_in_schema=False)
+@redirect_router.get("/ui/", include_in_schema=False)
+def landing_redirect() -> RedirectResponse:
+    """Send the bare root and ``/ui`` to the Library page; the target keeps its Basic auth."""
+    return RedirectResponse(url="/ui/library", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
