@@ -15,6 +15,9 @@ from vibarr.config import Settings, load_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "unraid" / "vibarr.xml"
+DOCKERFILE = ROOT / "Dockerfile"
+CI = ROOT / ".github" / "workflows" / "ci.yml"
+EJS_VERSION = "0.9.0"
 
 
 def _template() -> ET.Element:
@@ -163,4 +166,33 @@ def test_third_party_notice_covers_the_po_token_plugin() -> None:
         "9b8f5e8d9a1eb936134eb995d6702716b895e1e4",
         "Deno",
     ):
+        assert needle in text
+
+
+def test_dockerfile_pins_the_ejs_solver_with_yt_dlp() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert "yt-dlp==2026.12.06" in text
+    assert f"yt-dlp-ejs=={EJS_VERSION}" in text
+    assert "yt-dlp[" not in text
+
+
+def test_dockerfile_keeps_the_deno_and_bgutil_pins() -> None:
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert "denoland/deno:bin-2.9.8" in text
+    assert "9b8f5e8d9a1eb936134eb995d6702716b895e1e4" in text
+
+
+def test_ci_build_job_guards_the_ejs_solver_and_keeps_existing_checks() -> None:
+    text = CI.read_text(encoding="utf-8")
+    assert "image carries the EJS challenge solver (yt-dlp-ejs 0.9.0)" in text
+    assert "m.version('yt-dlp-ejs')" in text
+    assert "import yt_dlp_ejs" in text
+    assert f"assert v == '{EJS_VERSION}'" in text
+    for needle in ("/api/health", 'test "$uid" = "1000"', "400000000"):
+        assert needle in text
+
+
+def test_third_party_notice_covers_the_ejs_solver() -> None:
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for needle in ("yt-dlp-ejs", EJS_VERSION, "Unlicense"):
         assert needle in text

@@ -12,11 +12,16 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml README.md LICENSE ./
 COPY vibarr ./vibarr
-# Pinned runtime stack, pinned yt-dlp, and the pinned bgutil PO-token plugin.  The plugin is
-# GPL-3.0 and image-only (see THIRD_PARTY_NOTICES.md and docs/DECISIONS.md §39); the bbilly1
+# Pinned runtime stack, pinned yt-dlp, its pinned EJS challenge-solver scripts, and the pinned
+# bgutil PO-token plugin.  yt-dlp 2026.12.06 solves YouTube's `n` challenge with the external
+# `yt-dlp-ejs` scripts and only accepts the vendored version's bytes (0.9.0: major.minor +
+# SHA3-512 gate, research findings §2.3), so the solver version is pinned explicitly here
+# rather than through yt-dlp's default extra, which also pulls 7 unused, partly unpinned
+# distributions — see docs/DECISIONS.md 49 and research findings §1.1/§5.  The plugin is
+# GPL-3.0 and image-only (see THIRD_PARTY_NOTICES.md and docs/DECISIONS.md 39); the bbilly1
 # fork commit is the 2.0.2 source that adds the `disable` extractor arg upstream lacks.
 RUN python -m venv /opt/venv \
- && /opt/venv/bin/pip install --no-cache-dir . yt-dlp==2026.12.06 \
+ && /opt/venv/bin/pip install --no-cache-dir . yt-dlp==2026.12.06 yt-dlp-ejs==0.9.0 \
       "bgutil-ytdlp-pot-provider @ git+https://github.com/bbilly1/bgutil-ytdlp-pot-provider@9b8f5e8d9a1eb936134eb995d6702716b895e1e4#subdirectory=plugin"
 
 # ---- Static ffmpeg / ffprobe ------------------------------------------------

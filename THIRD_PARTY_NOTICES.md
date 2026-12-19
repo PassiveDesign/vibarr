@@ -20,3 +20,11 @@ The container image bundles the following third-party components under their own
 - Project: <https://github.com/denoland/deno> (MIT).
 - The binary is taken unmodified from the official `denoland/deno:bin-2.9.8` image and placed at
   `/usr/local/bin/deno`.
+
+## yt-dlp-ejs 0.9.0 — Unlicense (with MIT and ISC parts)
+
+- Project: <https://github.com/yt-dlp/ejs> (Unlicense; the prebuilt release wheels contain meriyah — ISC — and
+  astring — MIT), <https://pypi.org/project/yt-dlp-ejs/0.9.0/>.
+- Installed unmodified as an external pinned pip dependency (`yt-dlp-ejs==0.9.0`) into `/opt/venv` in the image
+  alongside `yt-dlp==2026.12.06`. Nothing from this package is copied into or linked into Vibarr's MIT source
+  tree, and it is not a Python dependency of the `vibarr` package.

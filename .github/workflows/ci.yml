@@ -76,6 +76,13 @@ jobs:
           size=$(docker image inspect --format '{{.Size}}' vibarr:ci)
           echo "image size: $size bytes"
           test "$size" -lt 400000000
+      - name: image carries the EJS challenge solver (yt-dlp-ejs 0.9.0)
+        run: |
+          set -e
+          docker run --rm --entrypoint python vibarr:ci -c "import importlib.metadata as m; import yt_dlp_ejs; import yt_dlp_ejs.yt.solver as s; from yt_dlp.dependencies import available_dependencies as a; v = m.version('yt-dlp-ejs'); assert v == '0.9.0', v; assert yt_dlp_ejs.version == '0.9.0', yt_dlp_ejs.version; assert callable(s.lib) and callable(s.core); assert 'yt_dlp_ejs' in a, sorted(a); print('yt-dlp-ejs', v, '- import yt_dlp_ejs OK')"
+          ver=$(docker run --rm --entrypoint deno vibarr:ci --version | head -n1)
+          echo "deno: $ver"
+          echo "$ver" | grep -q '^deno 2\.9\.8'
       - name: container serves /api/health
         run: |
           set -e
