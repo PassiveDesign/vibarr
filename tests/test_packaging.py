@@ -77,7 +77,7 @@ def test_template_declares_the_three_unraid_labels() -> None:
 
 def test_template_webui_and_icon_agree_with_the_template_url() -> None:
     root = _template()
-    assert root.findtext("WebUI") == "http://[IP]:[PORT:8484]/ui/artists"
+    assert root.findtext("WebUI") == "http://[IP]:[PORT:8484]/ui/library"
     assert root.findtext("TemplateURL").endswith("/unraid/vibarr.xml")
 
 

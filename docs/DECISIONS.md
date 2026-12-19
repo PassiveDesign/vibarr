@@ -350,3 +350,40 @@ were open, what was decided, and what it costs. The three decisions the brief se
     0-episode show visibility, rescan behaviour (Library Scan / Plex Dance) and the scanner field; the season is
     always 1 with no Specials. Real-Plex visibility is the owner's post-deploy step — the team never touches Plex,
     and the runbook is documentation only.
+
+---
+
+## Download budget, sidecars and GUI entry
+
+51. **The hourly download budget is a hard cap that counts completed downloads in the rolling hour plus
+    download jobs in flight, and claims the exact remainder.** `download.download_claim_budget(settings,
+    conn, moment=None)` returns `ClaimBudget` whose `allowed` is
+    `min(concurrency - in_flight, max_downloads_per_hour - completed_last_hour - in_flight)`, clamped at 0
+    (`max_downloads_per_hour <= 0` — unreachable through config, floor 1 — means no hourly budget: free
+    slots only). `completed_last_hour` = `downloads_in_last_hour` (existing SQL over `video.downloaded_at`);
+    `in_flight` = `download.in_flight_downloads` = `SELECT COUNT(*) FROM job WHERE type = 'download' AND
+    state = 'running'`. Both `DownloadPool.run()` and `download.sweep()` call it, so the pool and CLI cannot
+    drift; the pool caps claims by free slots, waits on the existing `POLL_INTERVAL_S` (5 s) poll, never
+    fails or re-queues jobs, leaves the remainder `queued`, resumes as the window frees and logs
+    `download_budget_spent` (fields `completed_last_hour`, `in_flight`, `max_downloads_per_hour`,
+    `concurrency`, `poll_interval_s`; throttled to one line per 300 s while it persists). In-flight is the
+    DB job row, not the executor future: the claim `UPDATE` is autocommit (`db.py` `isolation_level=None`)
+    and startup `requeue_running` (`worker.py:79–85`, `app.py:99`) resets any leftover `running` rows
+    before the pool starts. 19 completed + 2 free slots at limit 20 → 1 claim (findings §1.1–1.6, §1.10–1.11).
+52. **`storage.atomic_write` uses a unique `tempfile.mkstemp(prefix="<target>.", suffix=".part",
+    dir=target.parent)` temp name per write.** Created `O_EXCL` in the target's directory, `fchmod`ed to the
+    requested mode, written, `fsync`ed, `os.replace`d and unlinked on any failure; the name still ends
+    `.part` so `_iter_part_files` (`name.endswith(".part")`) and the deletion rule (`path.name.endswith(
+    ".part")` → `partial`) still match. `nfo._write_if_changed` is unchanged; `storage.atomic_copy` keeps
+    its shared name (its targets are per-episode/per-video, never shared between concurrent videos). Inside
+    `nfo.write_series_sidecars` each show-level file (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`,
+    `Season 01/Season01.jpg`) is written best-effort and a failure logs `show_sidecar_failed` (`artist_id`,
+    `path`, `error_type`, `error`) instead of failing the video job; per-episode NFO/art writes still raise
+    (findings §3.1–3.6).
+53. **`GET /`, `GET /ui` and `GET /ui/` 307-redirect to `/ui/library` without auth on the redirect
+    itself.** One prefix-less `redirect_router` (`include_in_schema=False`) in `vibarr/ui/routes.py`
+    declares all three explicit routes, so Starlette's slash toggling never fires and `/docs`, `/redoc`,
+    `/openapi.json`, `/api/*`, `/metrics` and every existing `/ui/*` route are untouched; `/ui/library`
+    keeps its `Depends(require_ui_auth)`. `unraid/vibarr.xml` `<WebUI>` becomes
+    `http://[IP]:[PORT:8484]/ui/library` and README/troubleshooting name `/ui/library` as the start page
+    with the Basic-auth note (findings §4.1–4.3).

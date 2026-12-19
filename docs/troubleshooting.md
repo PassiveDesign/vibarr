@@ -61,10 +61,12 @@ will fail with a clear error.
 | Job failed | `age_gated` | cookies from a signed-in session |
 | Job failed | `no_stream` | no H.264/AAC stream to fetch; Vibarr does not transcode |
 | Job failed with `n challenge solving failed` or "Only images are available" in the log | `no_stream` | yt-dlp's YouTube `n` challenge needs the EJS solver scripts; the current image (v0.6.1+) bundles `yt-dlp-ejs` 0.9.0 — run the current image and **Retry** the video. If yt-dlp was installed outside the image by `python -m vibarr.cli upgrade-ytdlp`, that tools venv has no solver: `docker exec vibarr /config/tools/bin/pip install yt-dlp-ejs==0.9.0` (version must match what that yt-dlp expects) or go back to the image's bundled yt-dlp |
-| Downloads stop with `rate limited` | hourly cap reached | `VIBARR_MAX_DOWNLOADS_PER_HOUR`, or wait |
+| Downloads slow down while jobs stay queued; log shows `download_budget_spent` | the rolling hourly cap counts completed downloads in the past hour plus download jobs in flight and pauses claiming until the window frees | expected: queued jobs resume automatically; raise `VIBARR_MAX_DOWNLOADS_PER_HOUR` if you want more |
 | Downloads stop during the night | `VIBARR_QUIET_HOURS` window | expected |
 | Second sweep re-downloads something | the placed file is gone or was moved by hand | restore it, or reset the row's `path`; the yt-dlp archive still prevents a re-download when the staging entry is intact |
 | Files appear with `-video.mp4.part` | a crash mid-placement | next start removes orphaned `.part` files |
+| A download failed with `FileNotFoundError` on `tvshow.nfo.part` (v0.7.0) | two concurrent downloads of the same artist shared one `.part` temp name | upgrade to v0.7.1 (every write now uses a unique `*.part` temp); **Retry** the video on `/ui/problems` |
+| Log shows `show_sidecar_failed` | a show-level sidecar (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg`) could not be written; the video and episode NFO are already placed | nothing urgent: the next download for that artist or `python -m vibarr.cli nfo-refresh` rewrites it |
 
 A dead job keeps its `error` and `attempts`. `Retry` grants exactly one more attempt; if it fails again the job is
 dead again — that is deliberate, so a permanently broken video cannot loop.
@@ -125,8 +127,9 @@ on a client; the API cannot prove playback. `docs/plex-integration.md` §4 has t
 
 ## When in doubt
 
-1. `curl -fsS localhost:8484/api/health` — service, database, yt-dlp.
-2. `/ui/settings` — queue state, next sweep, Plex health, disk threshold.
-3. `/ui/jobs` — every download job with its attempts and last error.
-4. The `event` table is the audit trail: every placement, removal, relink, rejected candidate and Plex refresh
+1. `/ui/library` — start here (the bare `/` and `/ui` redirect to it). When `VIBARR_UI_PASSWORD` is set, log in with HTTP Basic user `vibarr` and that password.
+2. `curl -fsS localhost:8484/api/health` — service, database, yt-dlp.
+3. `/ui/settings` — queue state, next sweep, Plex health, disk threshold.
+4. `/ui/jobs` — every download job with its attempts and last error.
+5. The `event` table is the audit trail: every placement, removal, relink, rejected candidate and Plex refresh
    with its inputs. `docker logs` shows the same information with `job_id`.

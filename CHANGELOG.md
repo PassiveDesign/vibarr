@@ -3,6 +3,42 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] — 2026-12-20
+
+### Fixed
+
+- The hourly download budget (`VIBARR_MAX_DOWNLOADS_PER_HOUR`) is now a hard cap on every download path
+  (API sweep, nightly scheduler sweep, per-artist check-now, retries): before claiming, the `DownloadPool`
+  counts completed downloads in the rolling hour plus download jobs already in flight and claims at most
+  `min(concurrency - in_flight, max_downloads_per_hour - completed_last_hour - in_flight)`. Unclaimed jobs
+  stay `queued`, are never failed, and resume automatically as the rolling window frees budget; the pool
+  logs `download_budget_spent` (`completed_last_hour`, `in_flight`, `max_downloads_per_hour`, `concurrency`,
+  `poll_interval_s`) while it waits. `paused` and `VIBARR_QUIET_HOURS` behave as before.
+- `python -m vibarr.cli sweep` uses the same shared helper (`download.download_claim_budget`) and never
+  claims a batch larger than the remaining budget (19 completed + limit 20 + concurrency 2 → 1 claim).
+- `storage.atomic_write` writes through a unique `<target>.<random>.part` temp name in the target's
+  directory (still ending `.part`, so orphan `.part` cleanup still finds it) and removes the temp on
+  failure; two concurrent downloads of the same artist can no longer collide on one `tvshow.nfo.part`
+  (`FileNotFoundError`).
+- A show-level sidecar write failure (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg`)
+  is logged as `show_sidecar_failed` and no longer fails the downloaded-video job; per-video episode NFO
+  failures still fail the video job. The next download for the artist or `nfo-refresh` repairs the sidecar.
+
+### Added
+
+- `GET /`, `GET /ui` and `GET /ui/` redirect (307) to `/ui/library`, so the Unraid WebUI button and a bare
+  `host:port` land on the Library page; `/docs`, `/openapi.json` and `/api/*` are unchanged.
+- `tests/test_ui_root_redirect.py`; pool hard-cap, CLI boundary, pause-stops-claims, concurrent-write and
+  sidecar-failure tests; `docs/DECISIONS.md` entries 51–53.
+
+### Changed
+
+- `unraid/vibarr.xml` `<WebUI>` now points at `http://[IP]:[PORT:8484]/ui/library`; README and
+  `docs/troubleshooting.md` name `/ui/library` as the start page and note the HTTP Basic login (`vibarr`
+  with `VIBARR_UI_PASSWORD` when set).
+- No environment variable, default, database schema, output layout, naming, NFO content or dependency
+  changed.
+
 ## [0.7.0] — 2026-12-19
 
 ### Added

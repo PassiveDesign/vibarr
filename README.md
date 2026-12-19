@@ -22,12 +22,12 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.7.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.7.1**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
-which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged. v0.6.1 bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0) in the image so YouTube's `n` challenge is solved without a manual `pip install`. v0.7.0 adds the Plex series layout: `VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a Plex TV library (one show folder per artist, `Season 01`, `Artist - S01E01 - Song.mp4` episodes with `tvshow.nfo`, `<episodedetails>` NFOs and show/episode artwork) for a TV Shows-type library with Plex's first-party **Plex NFO Series** agent, persists Season 01 episode numbers (migration 0003, never renumbered), and adds `upgrade-share` to migrate an existing share tree in place; `kodi`, `plex` and inline names are unchanged.
+which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged. v0.6.1 bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0) in the image so YouTube's `n` challenge is solved without a manual `pip install`. v0.7.0 adds the Plex series layout: `VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a Plex TV library (one show folder per artist, `Season 01`, `Artist - S01E01 - Song.mp4` episodes with `tvshow.nfo`, `<episodedetails>` NFOs and show/episode artwork) for a TV Shows-type library with Plex's first-party **Plex NFO Series** agent, persists Season 01 episode numbers (migration 0003, never renumbered), and adds `upgrade-share` to migrate an existing share tree in place; `kodi`, `plex` and inline names are unchanged. v0.7.1 makes the hourly download budget a hard cap (completed downloads in the rolling hour plus jobs in flight, with an exact CLI sweep claim), writes sidecars through unique .part temp names so concurrent downloads of one artist cannot collide (show-level sidecar failures no longer fail a downloaded video), and redirects / and /ui to /ui/library.
 
 ---
 
@@ -318,7 +318,7 @@ Full runbook, mapping tables, limitations and rollback: [`docs/plex-integration.
 
 ## First run
 
-1. **Start the container** and open `http://your-host:8484/ui/artists`.
+1. **Start the container** and open `http://your-host:8484/` — it redirects to **/ui/library**, the start page (when `VIBARR_UI_PASSWORD` is set the browser asks for HTTP Basic: user `vibarr`, that password).
 2. **Import artists.** On first boot, or any time later: `docker exec vibarr python -m vibarr.cli sync-artists`
    (or wait for the six-hourly refresh). The artist grid shows every connected artist and its counts:
    `found / downloaded / unlinked / failed`.
@@ -376,7 +376,7 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
 
-`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`.
+`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password).
 
 ---
 
