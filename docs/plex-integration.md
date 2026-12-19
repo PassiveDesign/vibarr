@@ -53,6 +53,10 @@ Plex's global music-video folder is a **server-wide** setting: *Settings → Ser
 path"*, not a per-library one. Point it at the container's `/musicvideos` share (as Plex sees it) and set
 `VIBARR_OUTPUT_MODE=global`.
 
+Under `VIBARR_NFO_PROFILE=plex-series` the share filename is `Season 01/<Artist> - S01E01 - <Song>.mp4` instead
+of `<Artist>/<Artist> - <Song>.mp4`, and only a **TV Shows**-type library (not Plex's global music-video folder)
+indexes it, because a TV library needs the `sXXeYY` token (`findings §V6-2.1`, `§V6-5.4`; see §6).
+
 Use global mode when the music share is read-only for the Vibarr user, or when you keep videos off the music
 disks entirely.
 
@@ -137,7 +141,8 @@ The token is sent as the `X-Plex-Token` header, never in a URL, so it cannot lea
 
 ## 4. Verifying it worked
 
-1. `ls` the artist directory — the video file is there with the type-token suffix inline, without it in the share.
+1. `ls` the artist directory — the video file is there with the type-token suffix inline, without it in the share
+   (with `plex-series`, `Season 01/<Artist> - S01E01 - <Song>.mp4`).
 2. In Plex, open the artist: the video appears under the album it belongs to (inline) or under the artist's
    videos (global), with the song title as its title, the album name and the album year.
 3. Play it on a client. Direct play means no transcoding: H.264 video, AAC audio, MP4 container, `moov` before
@@ -174,6 +179,8 @@ A Movies-type library pointed at the music-videos share — the **Music Videos**
 from Plex's first-party **Plex NFO Movie** agent (`tv.plex.agents.nfo.movie`). Vibarr writes the sidecars it
 reads; no plugin, custom agent or scanner bundle is involved, and Vibarr never writes to Plex beyond the two
 refresh calls in §3 plus the optional section scan below.
+
+For a **TV-Shows-type** library with Plex's **Plex NFO Series** agent — artist = show, video = episode — see §6.
 
 ### The sidecar set
 
@@ -256,6 +263,9 @@ Reads the obtained videos from the database, rewrites NFO + artwork for the ones
   backfilled NFO has no `<director>` unless the file was downloaded with IMVDb enabled), and needs no network.
 - **`VIBARR_WRITE_NFO=false`** only skips sidecars at download time; `nfo-refresh` writes them anyway — it is an
   explicit operator request. No job row is created (like `migrate` and `upgrade-ytdlp`).
+- On `VIBARR_NFO_PROFILE=plex-series`, `nfo-refresh` writes the series sidecar set (`tvshow.nfo`, the episode
+  `<episodedetails>` NFO and art, show/season art) and refuses a share that is still flat (run `upgrade-share`
+  first — §6.6).
 
 ### Upgrading share files written before v0.6.0: `rename-share`
 
@@ -303,3 +313,194 @@ names `unchanged`, is idempotent (`renamed: 0` on a second run), runs without a 
 - **`rename-share` renames only files inside `VIBARR_MUSICVIDEOS_DIR`.** It does not repoint symlink-mode links in
   album folders (relink or re-place those), and the rename is one-way: there is no reverse command.
 - **Nothing is deleted.** Files written by earlier releases stay in place; `nfo-refresh` never removes anything.
+
+---
+
+## 6. Plex series layout: artist = show, music video = episode (Plex NFO Series)
+
+`VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a **TV Shows**-type Plex library: with Plex's
+first-party **Plex NFO Series** agent (`tv.plex.agents.nfo.series`) **each artist is a show** and **each music
+video is an episode of `Season 01`** (`findings §V6-0`, `§V6-1.1`). No plugin, custom agent or scanner bundle
+is involved (P1 documents the agent for TV Shows libraries; Plex Media Server **1.43.1 or newer** is required —
+`findings §V6-0`). `kodi` (the default) and the `plex` movie profile of §5 are unchanged; inline placement is
+byte-for-byte unchanged and never gets an episode number. The old `plex` movie layout and §5 remain for rollback.
+
+### 6.1 The tree
+
+```
+/media/MusicVideos                      ← the TV Shows library's folder (holds the show folders)
+  /Adele                                ← show folder = sanitised artist name; tvshow.nfo <title> = artist name
+    tvshow.nfo                          ← <tvshow> (title, plot, premiered, genre, uniqueid)
+    poster.jpg                          ← show poster  (P3: folder|poster|show)
+    fanart.jpg                          ← show background (P3: art|backdrop|background|fanart)
+    /Season 01                          ← English word "Season" + two digits (P2)
+      Season01.jpg                      ← season poster (P3: SeasonXX.ext inside the season folder)
+      Adele - S01E01 - Chasing Pavements.mp4   ← episode (<ShowName> – sXXeYY – Optional_Info.ext, P2)
+      Adele - S01E01 - Chasing Pavements.nfo   ← <episodedetails> (same stem as the episode, P1)
+      Adele - S01E01 - Chasing Pavements.jpg   ← episode thumb (P3: identical name beside the episode)
+```
+
+Notes: the show folder keeps today's sanitised name (`naming.sanitise(artist) or "Unknown"`); the filename prefix
+is the sanitised artist, and the `S01E01` token is the part Plex requires (`<ShowName> – sXXeYY – Optional_Info.ext`,
+P2; `findings §V6-2.1`); the 200-character cap cuts only the song part, never the `Artist - S01E01` prefix. There
+is **no** `-fanart.jpg`, `-thumb.jpg` or `season.nfo` (`season.nfo` is "mostly ignored and not required" per P1;
+the TV docs have no `-thumb.jpg`/`-fanart.jpg` at episode level — `findings §V6-4`). An artist with zero episode
+files shows nothing in Plex (F12, `findings §V6-5.4`), so `Season 01` is created only when an episode lands in it.
+
+### 6.2 Mapping — `<tvshow>` (`tvshow.nfo`, one per show folder)
+
+Tags from P1's documented `<tvshow>` table (`findings §V6-1.3`):
+
+| Element | Value |
+|---|---|
+| `<title>` | the artist name |
+| `<plot>` | the artist overview, cleaned (omitted when empty) |
+| `<premiered>` | the earliest publish date of the artist's placed videos, `YYYY-MM-DD` (omitted when unknown) |
+| `<genre>` | `Music Video` plus the content-type genres of the artist's placed videos, one tag each |
+| `<uniqueid type="musicbrainz" default="true">` | the artist's MusicBrainz id when known |
+| `<uniqueid type="vibarr" default="true">` | otherwise `vibarr-artist-<artist_id>` |
+
+Exactly one `<uniqueid>` is written (Plex builds the GUID from `type`+value; a missing uniqueid risks an
+unmatched item that Plex will not load — `findings §V6-6`, F10). No `<thumb>`/`<fanart>` elements: Plex reads NFO
+images as URLs only; local images come from the documented filenames (`findings §V6-1.3`).
+
+### 6.3 Mapping — `<episodedetails>` (`<episode stem>.nfo`)
+
+| Element | Value |
+|---|---|
+| `<title>` | the song title (fallback: the raw upload title) |
+| `<showtitle>` | the artist |
+| `<season>` | `1` |
+| `<episode>` | the persisted episode number — identical to the `S01E<nn>` in the filename (`findings §V6-3`) |
+| `<plot>` | the cleaned upload summary |
+| `<aired>`, `<premiered>` | the release date, `YYYY-MM-DD` |
+| `<director>` | the IMVDb director when known |
+| `<uniqueid type="vibarr" default="true">` | the YouTube video id |
+
+Empty elements are omitted; every text node is XML-escaped. P1's documented episode table lists only `title`,
+`season`, `episode`, `plot`, `aired`, `director`, `credits`, `actor`; `<showtitle>`, `<uniqueid>` and
+`<premiered>` are **not** in it, but Plex staff said tags may have been left out "for brevity" and community NFOs
+carry them (`findings §V6-1.4`, `§V6-6`).
+
+### 6.4 Artwork
+
+From `findings §V6-4` (P3): show poster `poster.jpg`, show background `fanart.jpg`, season poster
+`Season 01/Season01.jpg`, episode art `<episode stem>.jpg` — all copied from the video's upload thumbnail. Show
+and season images are written **only when absent** (an existing image is never replaced — including a `kodi`
+folder-level `poster.jpg`/`fanart.jpg`); episode art and NFOs are rewritten only when their bytes change;
+formats `jpg|jpeg|png|tbn`. No `-thumb.jpg`, no `<stem>-fanart.jpg`, no `Season 01/poster.jpg` (P3 requires the
+season poster name `SeasonXX.ext`).
+
+### 6.5 Episode numbering
+
+Season 01 only; one number per artist, persisted in `video.episode_number` (migration `0003`). Existing placed
+videos were numbered by the migration in deterministic order (publish date ascending, undated last, tie-break
+`video_id`); a newly placed video appends the next free number; an assigned number is never changed —
+re-downloading, `nfo-refresh`, `upgrade-share` and an artist rename all keep it (the number belongs to the video
+row); two artists each start at 1; numbers can have gaps (e.g. after a reported collision), which Plex tolerates
+(`findings §V6-3`); the season is always 1, there are no Specials.
+
+### 6.6 Owner runbook — setting up the Plex library
+
+**The team never touches Plex; these are the owner's steps.**
+
+1. Deploy Vibarr 0.7.0 and set `VIBARR_NFO_PROFILE=plex-series` in the container environment (Unraid: template →
+   *NFO profile*). The migration `0003` runs at start-up.
+2. Migrate an existing share: `docker exec vibarr python -m vibarr.cli upgrade-share` (see below). For a
+   brand-new share with no files, skip. Optionally `docker exec vibarr python -m vibarr.cli nfo-refresh`
+   afterwards (idempotent).
+3. **Delete the old Movies-type Music Videos library (section 11) once the new library works.** Plex cannot
+   change a library's type — *"When editing a Library, you can change every setting except the type (Movie, TV
+   Show, etc.)"* (P4; `findings §V6-5.1`) — and P2 warns that mixing movie and TV content under one path "will
+   likely result in incorrect matching … some files being completely ignored". The old library is **replaced,
+   not converted**; do not leave both libraries pointed at `/media/MusicVideos`.
+4. In Plex Web: **Settings → Manage → Libraries → Add Library**, choose **TV Shows** as the library type
+   (`findings §V6-5.2` step 2; P1 step 3).
+5. Point the library at **`/media/MusicVideos`** — the folder that contains the `<Artist>` folders, not an
+   artist folder itself (P2 "Tip!"; `findings §V6-5.2` step 3). The container path is `/musicvideos`
+   (`VIBARR_MUSICVIDEOS_DIR`).
+6. Before saving, open the **Advanced** pane and set **Agent → `Plex NFO Series`**
+   (`tv.plex.agents.nfo.series`; P1 step 5). **Scanner:** leave the TV Shows default — Plex's NFO article names
+   no scanner to change; a TV Shows library created with this agent reports `agent: tv.plex.agents.nfo.series`,
+   `type: show` and (third-party fixture) `scanner: Plex TV Series` (`findings §V6-5.2` step 4). If
+   `Plex NFO Series` is missing from the Agent dropdown, refresh the browser page (P1 Tip) or restart Plex Media
+   Server and reload the web app (F2). Requires Plex Media Server **1.43.1 or newer** (P1).
+7. Click **Add Library** to save (P1 step 6).
+8. **Record the new section id and set `VIBARR_PLEX_VIDEO_SECTION_ID`** to it — the id of the old library is dead
+   once it is deleted. Read it from `GET /library/sections` on the Plex server (P7; e.g. `curl -s -H
+   "X-Plex-Token: $VIBARR_PLEX_TOKEN" "$VIBARR_PLEX_URL/library/sections" | grep -o 'key="[0-9]*" title="[^"]*"
+   type="show"'`), or from the library URL's `source=` parameter (third-party guide; `findings §V6-5.2` step 7).
+   Vibarr's optional section refresh (`GET /library/sections/{id}/refresh`, no type parameter) works unchanged
+   for the TV section (P6/P7; `findings §V6-5.3`).
+9. **First scan:** Plex Web library menu **Scan Library Files** (or wait for Vibarr's next refresh, or
+   `POST /api/plex/refresh`).
+10. **Verify** (checklist): each `<Artist>` folder appears as a **show** titled by the artist; inside it
+    `Season 01` holds one **episode** per video; episode titles are the song titles; episode air dates match the
+    release dates; the show shows its poster and background; each episode shows its thumbnail; the show page
+    shows the overview/premiered year when `tvshow.nfo` carries them (`findings §V6-5.2` step 9). If a show is
+    missing or its NFO is ignored, see §6.7 and `docs/troubleshooting.md`.
+
+**After setup:** new downloads land in the same layout automatically; refresh Plex as usual (§3). Run
+`nfo-refresh` after changing `VIBARR_NFO_PROFILE` back and forth; never run `nfo-refresh` with `plex-series` on a
+share that is still flat (it refuses and tells you to run `upgrade-share` first).
+
+#### Upgrading an existing v0.6.x share — `upgrade-share`
+
+`upgrade-share` is a sibling of `rename-share` (which is unchanged). It moves an existing v0.6.x share tree into
+the series layout in place and prints one JSON line:
+
+```bash
+docker exec vibarr python -m vibarr.cli upgrade-share
+# {"checked": 2, "moved": 2, "unchanged": 0, "missing": 0, "outside": 0, "conflicts": 0, "sidecars_removed": 8}
+```
+
+What it does per obtained video under `VIBARR_MUSICVIDEOS_DIR`:
+
+- moves the media file into `Season 01` under `Artist - S01E<nn> - Song.mp4` **without touching its bytes**;
+- writes the series sidecar set — `<episode stem>.nfo` (`<episodedetails>`), `<episode stem>.jpg`, `tvshow.nfo`,
+  `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg` — through the same writer as download placement and
+  `nfo-refresh`;
+- renames `.info.json` and `.description` to the new stem;
+- removes the superseded old-stem `.nfo`/`.jpg`/`-fanart.jpg`/`-thumb.jpg` and counts them in `sidecars_removed`;
+- updates `video.path` and persists the episode number — an existing number never changes, a missing one gets the
+  next free number;
+- refuses paths outside `VIBARR_MUSICVIDEOS_DIR` (`outside`), never overwrites a collision (`conflicts`; the
+  video, its sidecars and the row are left untouched), leaves a missing video untouched (`missing`, its sidecars
+  too), and is idempotent (`moved: 0` on a second run); makes no network call and creates no job row;
+- keeps a `kodi` folder-level `poster.jpg`/`fanart.jpg` as it is; does not repoint symlink-mode album-folder links
+  (relink or re-place those).
+
+**Back up `/config` and the share first — the command is one-way** (there is no reverse command). `nfo-refresh`
+after it is optional and idempotent.
+
+### 6.7 Limitations
+
+- Show title = the artist display name (`tvshow.nfo` `<title>`), while the folder is the sanitised name; the two
+  agree except for forbidden characters (OQ2).
+- Show/season art is the 16:9 upload thumbnail and is never replaced once present.
+- Episode `<showtitle>`, `<uniqueid>` and `<premiered>` are not in Plex's documented episode tag table but are
+  written on staff/community evidence (OQ4/OQ5, `findings §V6-1.4`, `§V6-6`).
+- The show GUID for a custom `type="vibarr"` uniqueid is unverified live (OQ3).
+- The season is always 1; there are no Specials (`Season 00`) and no multi-season numbering.
+- Gaps in episode numbering are possible and tolerated.
+- A show with 0 episode files is invisible in Plex (OQ7).
+- Whether *Use local Assets* must be on for local posters under the NFO Series agent is undocumented — check it
+  if posters do not appear (OQ6).
+- Changed NFOs for already-scanned shows may need **Refresh Metadata** or a Plex Dance, and local posters may need
+  a **Library Scan** (not only a metadata refresh) (`findings §V6-7` item 7, F2/F7).
+- Embedded MP4 tags are not preferred over the NFO under the built-in agent (`findings §V6-7` item 11).
+- *Syncing Watch State and Ratings* is not supported with this agent (P1). No extras or multi-part files (P1 Known
+  Limitations). One episode per video.
+- Relinking a series-placed video to a track moves the media (and `.nfo`/`.info.json`/`.description`) but leaves
+  the show/season folders and artwork in place — clean up by hand or re-run `nfo-refresh`.
+
+### 6.8 Rollback
+
+Set `VIBARR_NFO_PROFILE=plex` (the movie profile and its sidecar names are unchanged in 0.7.0) or `kodi` for the
+default; restore `/config` (the pre-upgrade backup; `episode_number` stays in the old DB harmlessly) and the share
+tree from the backup taken before `upgrade-share` — `upgrade-share` has **no reverse command**. If the share was
+migrated without a backup, move each `<Artist>/Season 01/<Artist> - S01E<nn> - <Song>.mp4` back to
+`<Artist>/<Artist> - <Song>.mp4`, delete the empty `Season 01` folder, update `video.path` or reset it to the
+moved path, then run `nfo-refresh` (with `plex`) to re-emit `<movie>` sidecars. Recreate the old Movies-type
+Music Videos library (a library's type cannot be changed) with agent `Plex NFO Movie`, delete the TV Shows
+library, and reset `VIBARR_PLEX_VIDEO_SECTION_ID`. Never promise a Plex-side effect that was not live-verified.

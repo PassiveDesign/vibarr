@@ -312,3 +312,41 @@ were open, what was decided, and what it costs. The three decisions the brief se
 ## Image packaging
 
 49. **The image pins `yt-dlp-ejs` 0.9.0 next to yt-dlp 2026.12.06 instead of using `yt-dlp[default]`.** yt-dlp 2026.12.06 solves YouTube's `n` challenge with external EJS scripts, and bare `yt-dlp==2026.12.06` has `dependencies = []` — so the v0.6.0 image shipped without them, and on a live v0.6.0 test (2026-12-19) both re-downloads failed `no_stream` with `n challenge solving failed … challenge solver script distribution installed … yt-dlp/yt-dlp/wiki/EJS`; installing `yt-dlp-ejs` 0.9.0 into the running container fixed both. yt-dlp 2026.12.06's `default` extra pins `yt-dlp-ejs==0.9.0` too (research findings §1.1), and its built-in EJS provider accepts only the vendored version's scripts — a major.minor match plus a SHA3-512 hash gate, `vendor.VERSION = '0.9.0'` (findings §2.3) — so the solver version is not a free choice. Chosen: keep `yt-dlp==2026.12.06` and add an explicit `yt-dlp-ejs==0.9.0` to the same `pip install` (findings §1.1/§5). `yt-dlp[default]` would also pull seven other distributions — `brotli`/`brotlicffi`, `certifi`, `mutagen`, `pycryptodomex`, `requests`, `urllib3`, `websockets`, two of them unpinned (findings §0.2) — grow the image for nothing Vibarr uses, and hide the solver version behind yt-dlp's own extra so a yt-dlp bump would change it silently (findings §5). Costs: a future yt-dlp bump must move both pins together; the CI `build` job catches a stale solver by asserting inside the built image that `importlib.metadata.version('yt-dlp-ejs') == '0.9.0'`, `yt_dlp_ejs.version == '0.9.0'`, `yt_dlp_ejs.yt.solver.lib`/`core` are callable, `'yt_dlp_ejs' in yt_dlp.dependencies.available_dependencies` (findings §3.1), and that `deno --version` reports 2.9.8; `tests/test_packaging.py` asserts the Dockerfile pins and the CI step offline. `yt-dlp-ejs` 0.9.0 is Unlicense with MIT (astring) and ISC (meriyah) parts, installed unmodified into `/opt/venv` (`THIRD_PARTY_NOTICES.md`; findings §2.1). `upgrade-ytdlp` installs only `yt-dlp` into `<config>/tools` and carries no solver — documented in `docs/operations.md` §7.
+
+
+---
+
+## Plex series layout
+
+50. **`VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a Plex TV library — artist = show, music
+    video = episode.** One new value on the existing variable; `kodi` stays the default and `plex` (the movie
+    profile and its `<movie>` sidecars) is kept for rollback. Layout: `<share>/<sanitised artist>/Season 01/<Artist>
+    - S01E01 - <Song>.mp4`, with `tvshow.nfo` (`<tvshow>`), `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg`,
+    the episode `<episode stem>.nfo` (`<episodedetails>`) and the episode thumb `<episode stem>.jpg` under the show
+    folder (findings §V6-0, §V6-2.1, §V6-4; P1/P2/P3). A **TV Shows**-type library with Plex's first-party **Plex
+    NFO Series** agent (`tv.plex.agents.nfo.series`, PMS ≥ 1.43.1) is required: Plex cannot change a library's
+    type (P4/F11) and mixing movie and TV content under one path mis-matches or ignores files (P2), so the old
+    Movies-type Music Videos section is deleted and replaced (findings §V6-5.1); the runbook is
+    `docs/plex-integration.md` §6. Mapping choices: show `<title>` = the artist display name while the folder is
+    the sanitised name; `<premiered>` = the earliest placed video publish date; genres = `Music Video` plus the
+    placed content-type genres in `CONTENT_GENRES` order; exactly one show `<uniqueid>`: `type="musicbrainz"` with
+    the artist MBID when known, else `type="vibarr"` `vibarr-artist-<artist_id>`; episode `<uniqueid
+    type="vibarr">` = the YouTube video id; episode `<showtitle>`, `<aired>` + `<premiered>` and `<director>` are
+    written (Plex's documented episode tag table omits some of these — staff "docs may omit tags for brevity";
+    findings §V6-1.4, §V6-6). Artwork rules: show and season images are written only when absent and never
+    replaced; episode art and NFOs are byte-compared (`_write_if_changed`); no `-thumb.jpg`, no `-fanart.jpg`, no
+    `season.nfo`, no `Season 01/poster.jpg`. Numbered contract: `video.episode_number` (migration `0003`,
+    nullable, only placed rows — `status IN ('downloaded','unlinked')` with a path, ordered per artist by
+    `(published_at IS NULL OR published_at = ''), published_at, video_id`; partial unique index
+    `idx_video_episode`; `BEGIN IMMEDIATE` allocation of `MAX + 1`; never renumbered; an artist rename keeps the
+    number with the video; gaps are tolerated). `upgrade-share` is a **sibling** of `rename-share` (not an
+    extension), prints the seven JSON keys `checked/moved/unchanged/missing/outside/conflicts/sidecars_removed`,
+    removes the superseded old-stem `.nfo`/`.jpg`/`-fanart.jpg`/`-thumb.jpg` (counted in `sidecars_removed`) and
+    moves `.info.json`/`.description` to the new stem, is one-way with no reverse command, never overwrites
+    (`conflicts`), refuses outside paths (`outside`), leaves missing videos untouched (`missing`) and never rewrites
+    media bytes. `nfo-refresh` refuses a still-flat share under `plex-series` (run `upgrade-share` first) and the
+    CLI reports a maintenance failure as one JSON error line with exit 1. Unverified Plex items carried (OQ1–OQ8):
+    the episode `<showtitle>`/`<uniqueid>` GUID form, the custom show uniqueid type, the *Use local Assets* toggle,
+    0-episode show visibility, rescan behaviour (Library Scan / Plex Dance) and the scanner field; the season is
+    always 1 with no Specials. Real-Plex visibility is the owner's post-deploy step — the team never touches Plex,
+    and the runbook is documentation only.

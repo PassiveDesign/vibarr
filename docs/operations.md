@@ -16,10 +16,14 @@ scheduled jobs.
 | after each batch | at most four notifications | `notify` |
 
 The CLI runs the same code by hand: `sync-artists`, `resolve-channels`, `discover`, `sweep`, `upgrade-ytdlp`,
-`nfo-refresh`, `rename-share`, `migrate`, `version`. Useful for a first run and for debugging, since each prints one JSON line.
+`nfo-refresh`, `rename-share`, `upgrade-share`, `migrate`, `version`. Useful for a first run and for debugging,
+since each prints one JSON line.
 `nfo-refresh` rewrites the NFO + artwork sidecars for obtained videos in the music-videos share with the configured
 `VIBARR_NFO_PROFILE` and prints `{"checked", "written", "unchanged", "missing", "skipped_outside"}`; it is
 idempotent (a second run reports `written: 0`), never touches media or audio files and ignores `VIBARR_WRITE_NFO`.
+On `plex-series` it writes the series sidecar set (`tvshow.nfo`, the episode `<episodedetails>` NFO and art,
+show/season art) and refuses a flat share (run `upgrade-share` first); the CLI reports a maintenance failure as
+one JSON error line on stderr with exit code 1.
 `rename-share` moves existing music-videos-share files off the Plex type token (v0.5.0 wrote
 `<Artist> - <Song>-video.mp4`) to the tokenless share name, renames their same-stem sidecars and updates
 `video.path`; it prints `{"checked", "renamed", "unchanged", "missing", "outside", "conflicts"}`, is idempotent
@@ -27,6 +31,14 @@ idempotent (a second run reports `written: 0`), never touches media or audio fil
 are left untouched), leaves a missing video's sidecars alone, refuses paths outside `VIBARR_MUSICVIDEOS_DIR`
 (`outside`), never touches media content, makes no network call, creates no job row and exits 0 after a completed
 pass.
+`upgrade-share` moves an existing v0.6.x music-videos share into the `plex-series` layout in place (show folder
+per artist, `Season 01`, `Artist - S01E<nn> - Song.mp4`, `tvshow.nfo` + episode `<episodedetails>` NFOs +
+show/episode art); it prints `{"checked", "moved", "unchanged", "missing", "outside", "conflicts",
+"sidecars_removed"}`, updates `video.path` and the persisted episode number (never renumbers), never rewrites media
+bytes, never overwrites (a collision is `conflicts` and the row is left untouched), refuses paths outside
+`VIBARR_MUSICVIDEOS_DIR` (`outside`), is idempotent (`moved: 0` on a second run), removes the superseded
+old-stem sidecars, is one-way (back up first), makes no network call, creates no job row and exits 0 after a
+completed pass.
 
 Pause without stopping the container: **/ui/jobs → Pause** (or `POST /api/queue/pause`). In-flight downloads
 finish; nothing new is claimed. A `SIGTERM` (container stop) drains for `VIBARR_DRAIN_TIMEOUT_S` (default 300 s),
@@ -207,6 +219,20 @@ colliding target untouched (`conflicts`), and is idempotent. Symlink-mode links 
 repointed by the command (paths outside `VIBARR_MUSICVIDEOS_DIR` are never touched) — relink or re-place those.
 The rename is one-way: there is no reverse command (renaming files back to `<stem>-video.mp4` and resetting
 `video.path` by hand, then `nfo-refresh`, is the manual rollback). Then refresh the Plex section.
+
+**Upgrading from v0.6.x to v0.7.0.** Pull and restart the container: migration `0003` adds and backfills the
+`video.episode_number` column (existing placed videos are numbered in publish-date order). Set
+`VIBARR_NFO_PROFILE=plex-series`, then a one-off upgrade of the existing share:
+
+```bash
+docker exec vibarr python -m vibarr.cli upgrade-share      # one-off: move an existing share into the series layout
+docker exec vibarr python -m vibarr.cli nfo-refresh        # optional: rewrite the series sidecars (idempotent)
+```
+
+Then set up (or replace) the Plex library per `docs/plex-integration.md` §6 and point
+`VIBARR_PLEX_VIDEO_SECTION_ID` at the new section id. The default `kodi` profile and inline placements are
+unaffected by the upgrade. `upgrade-share` has no reverse command: back up `/config` and the share first
+(rollback in `docs/plex-integration.md` §6.8).
 
 Upgrading yt-dlp without rebuilding the image (YouTube changes often):
 

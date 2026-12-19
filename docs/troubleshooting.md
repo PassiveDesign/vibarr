@@ -79,6 +79,10 @@ dead again — that is deliberate, so a permanently broken video cannot loop.
 | Name is truncated | 200-character cap: only the descriptive part is cut, the track prefix (and, inline, the type token) are never cut | nothing to fix |
 | Non-ASCII characters mangled | `sanitise()` strips only the seven Windows-reserved characters (`/ : * ? " < >` and the pipe) and collapses whitespace; the rest is preserved | check the filesystem encoding of the share |
 | A video is nested under the wrong album | the matched track belongs to a different album | relink to the right track |
+| Episode numbers are out of date order | numbers are persisted at first placement (migration `0003` numbers existing videos by publish date, `video_id` tie-break) and never renumbered; a new video appends the next number | by design — nothing to fix |
+| Episode numbers have a gap | a placement that was assigned a number and then failed/collided keeps it | expected; Plex tolerates gaps |
+| `nfo-refresh` says `VIBARR_NFO_PROFILE=plex-series needs the Season 01 layout` | the share is still flat (v0.6.x layout) | run `python -m vibarr.cli upgrade-share` first |
+| Artist renamed and the show folder name did not change | the show folder name comes from the artist name at placement time | re-run `upgrade-share` to move/rename into the new show folder (numbers stay with the videos) |
 
 The dry-run page (`/ui/dryrun`) prints the exact filename and absolute path for every pending video in every
 mode. If a sweep would do something surprising, look there first — it cannot disagree with the writer, because
@@ -98,6 +102,10 @@ both call the same function.
 | `artist_not_in_plex` in the refresh event | the artist is not in the Plex library yet | add/scan the artist in Plex; Vibarr cannot refresh an artist Plex does not know |
 | `no_artist_directory` in the refresh event | no path Vibarr could name for the partial scan | falls back to one library-wide scan per hour — expected in a pure global-mode layout |
 | Music Videos library shows no metadata | the library's agent is not Plex NFO Movie, or the sidecars were written with the `kodi` profile | for files created before v0.6.0 run `python -m vibarr.cli rename-share` first, then `python -m vibarr.cli nfo-refresh` (with `VIBARR_NFO_PROFILE=plex`), then select **Plex NFO Movie** for the library in Plex (Advanced → Agent) and refresh the section (`docs/plex-integration.md` §5) |
+| Artist shows as a show but no episodes / a `Season 01` folder is empty | no episode file with an `sXXeYY` token in the season folder, or the library points at the wrong folder depth | run `upgrade-share`, point the library at the folder holding the artist folders, rescan (`docs/plex-integration.md` §6) |
+| Nothing from the share appears in a TV Shows library | the library's Agent is not **Plex NFO Series**, or the section still points at flat `Artist - Song.mp4` files | select the agent, run `upgrade-share`, delete any old Movies-type section on the same path |
+| Episodes appear but no show poster / episode thumb | local art needs a Library Scan (not only Refresh Metadata) | check *Use local Assets* if present; the files are `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg`, `<episode stem>.jpg` |
+| An artist shows a song name only / flat list | the old Music Videos library is still pointed at the share (delete it), or the video is inline-placed (`plex-series` only affects share placements) | delete the old library, confirm the share layout, or keep inline videos in the music library |
 
 Plex's own client evidence (the video present with the right title, and direct play) has to be checked in Plex or
 on a client; the API cannot prove playback. `docs/plex-integration.md` §4 has the checks.

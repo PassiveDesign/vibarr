@@ -14,8 +14,9 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
   for anything uncertain. `UGC`, `ATV` (audio-only) and topic channels are rejected by construction.
 - **Plex-legal files.** `Artist - Album - 01 - Title - Title-video.mp4` beside the track (inline, default) or a
   global music-video folder (`Artist - Title.mp4` — files in the music-videos share carry **no** Plex type token,
-  because a Movies-type Plex library treats a trailing type token as a local-extra suffix) — H.264/AAC MP4 with
-  `moov` before `mdat`, so clients direct-play.
+  because a Movies-type Plex library treats a trailing type token as a local-extra suffix) — or, with
+  `VIBARR_NFO_PROFILE=plex-series`, the Plex TV layout `Artist/Season 01/Artist - S01E01 - Song.mp4` — H.264/AAC
+  MP4 with `moov` before `mdat`, so clients direct-play.
 - **Safe by design.** `.part` + atomic rename for every file, per-decision audit rows, a dry-run page that
   prints the exact target path before anything is written, and no deletion outside directories Vibarr created.
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
@@ -165,7 +166,7 @@ with a message naming every offending variable.
 | `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
 | `VIBARR_DURATION_TOLERANCE_S` | `25` | hard duration ceiling for a match |
 | `VIBARR_WRITE_NFO` | `true` | Kodi-style musicvideo NFO + artwork beside each file |
-| `VIBARR_NFO_PROFILE` | `kodi` | `kodi` = Kodi musicvideo NFO beside every file (default); `plex` = Kodi movie NFO + Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR` (Plex NFO Movie agent); inline files keep `kodi` |
+| `VIBARR_NFO_PROFILE` | `kodi` | `kodi` = Kodi musicvideo NFO beside every file (default); `plex` = Kodi movie NFO + Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR` (Plex NFO Movie agent); `plex-series` = Plex NFO Series TV layout for that share (artist = show, `Season 01`, `S01E01` episodes, `tvshow.nfo` + `episodedetails` NFOs + show/episode art — a TV Shows-type Plex library); inline files keep `kodi` |
 | `VIBARR_IMVDB_ENABLED` / `VIBARR_IMVDB_KEY` / `VIBARR_IMVDB_ENTITY_CSV` | off | optional secondary source; search API is retired |
 
 ### Ops
@@ -283,6 +284,36 @@ match), and refresh the Plex section.
 them, because it is an explicit request from you. Full detail, mapping table and limitations:
 [`docs/plex-integration.md`](docs/plex-integration.md) §5.
 
+### Plex series layout — artist = show, video = episode (`VIBARR_NFO_PROFILE=plex-series`)
+
+`VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a Plex **TV Shows** library with Plex's
+first-party **Plex NFO Series** agent: each artist is a show and each music video is an episode of `Season 01`.
+
+```
+MusicVideos/Adele/tvshow.nfo                                    ← <tvshow> (title = artist, plot, premiered, genre, uniqueid)
+MusicVideos/Adele/poster.jpg · fanart.jpg                       ← show artwork
+MusicVideos/Adele/Season 01/Season01.jpg                        ← season poster
+MusicVideos/Adele/Season 01/Adele - S01E01 - Chasing Pavements.mp4
+MusicVideos/Adele/Season 01/Adele - S01E01 - Chasing Pavements.nfo  ← <episodedetails>
+MusicVideos/Adele/Season 01/Adele - S01E01 - Chasing Pavements.jpg  ← episode thumb
+```
+
+1. Set `VIBARR_NFO_PROFILE=plex-series`. `kodi` stays the default; `plex` (the movie layout above) stays for
+   rollback; inline files keep the `kodi` profile.
+2. For an existing share, run the one-way upgrade — it moves files into `Season 01`, writes the series sidecars
+   and persists the episode numbers (back up `/config` and the share first; see the doc for rollback):
+
+   ```bash
+   docker exec vibarr python -m vibarr.cli upgrade-share
+   # {"checked": 2, "moved": 2, "unchanged": 0, "missing": 0, "outside": 0, "conflicts": 0, "sidecars_removed": 8}
+   ```
+
+3. In Plex create a **TV Shows** library pointed at `/media/MusicVideos` with **Advanced → Agent → Plex NFO
+   Series**, delete the old Movies-type Music Videos library (a library's type cannot be changed), and set
+   `VIBARR_PLEX_VIDEO_SECTION_ID` to the new section id.
+
+Full runbook, mapping tables, limitations and rollback: [`docs/plex-integration.md`](docs/plex-integration.md) §6.
+
 ---
 
 ## First run
@@ -369,8 +400,10 @@ VIBARR_API_KEY=dev VIBARR_DB_PATH=/tmp/vibarr.db python -m vibarr.cli serve
 
 Python 3.12+. Tests never touch the network: every adapter has a replayable fixture and an autouse guard fails
 the run if a socket opens. Layout: `vibarr/adapters` (one per external service), `vibarr/download.py` (engine),
-`vibarr/naming.py` (Plex-legal names), `vibarr/storage.py` (atomic writes), `vibarr/plex_refresh.py`,
-`vibarr/notify.py`, `vibarr/api` + `vibarr/ui` (HTTP), `vibarr/cli.py` (subcommands).
+`vibarr/naming.py` (Plex-legal names), `vibarr/nfo.py` (NFO profiles + series sidecars),
+`vibarr/series.py` (persisted episode numbers, show metadata), `vibarr/upgrade.py` (share upgrade),
+`vibarr/storage.py` (atomic writes), `vibarr/plex_refresh.py`, `vibarr/notify.py`, `vibarr/api` + `vibarr/ui`
+(HTTP), `vibarr/cli.py` (subcommands).
 
 ## Licence
 
