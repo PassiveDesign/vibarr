@@ -134,6 +134,11 @@ class Settings(BaseModel):
     score_keyword_penalty: int = 40
     score_keywords: tuple[str, ...] = DEFAULT_SCORE_KEYWORDS
 
+    # Content-type screening (v0.8.0)
+    probe_titles: bool = True
+    probe_timeout_s: int = 5
+    probe_limit: int = 500
+
     # Notifications, disk, optional sources
     notify_url: str = ""
     disk_warn_pct: int = 10
@@ -350,6 +355,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         "score_w_release_year": (0, None, "must be >= 0"),
         "score_w_views": (0, None, "must be >= 0"),
         "score_keyword_penalty": (0, None, "must be >= 0"),
+        "probe_timeout_s": (1, 60, "must be 1–60"),
+        "probe_limit": (1, 100000, "must be 1–100000"),
         "disk_warn_pct": (0, 100, "must be 0–100"),
         "plex_refresh_artist_debounce_s": (0, None, "must be a non-negative integer"),
         "plex_refresh_library_debounce_s": (0, None, "must be a non-negative integer"),
@@ -359,6 +366,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         "channel_search",
         "skip_artists_without_tracks",
         "imvdb_enabled",
+        "probe_titles",
     )
 
     for field in text_fields:

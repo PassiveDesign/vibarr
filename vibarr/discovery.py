@@ -27,9 +27,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
-from vibarr import scoring
+from vibarr import content, naming, scoring
+from vibarr.adapters import oembed
 from vibarr.adapters.base import AdapterError, as_int
 from vibarr.adapters.imvdb import ImvdbAdapter, entity_id_map
+from vibarr.adapters.oembed import TitleProber
 from vibarr.adapters.ytmusic import YtMusicAdapter
 from vibarr.channels import YtDlpChannelProbe
 from vibarr.matching import (
@@ -40,7 +42,7 @@ from vibarr.matching import (
     match_track,
     norm,
 )
-from vibarr.models import CandidateSource, ChannelRole
+from vibarr.models import CandidateSource, ChannelRole, ContentType
 from vibarr.scoring import TRUSTED_ROLES, ScoreResult, ScoreWeights
 
 if TYPE_CHECKING:
@@ -269,6 +271,7 @@ class DiscoverySources:
     imvdb: ImvdbAdapter | None = None
     enumerator: ChannelEnumerator | None = None
     imvdb_entities: Mapping[str, int] = field(default_factory=dict)
+    prober: TitleProber | None = None
 
     def entity_for(self, mbid: str | None) -> int | None:
         """IMVDb entity id for an artist MBID, if the operator supplied one."""
@@ -301,6 +304,7 @@ def build_sources(
             else ChannelEnumerator(settings.ytdlp_resolved, timeout_s=60.0)
         ),
         imvdb_entities=entities,
+        prober=oembed.build_prober(settings) if settings.probe_titles else None,
     )
 
 
@@ -668,6 +672,59 @@ def candidate_inputs(
     )
 
 
+def _screen_candidate(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    candidate: RawCandidate,
+    result: ScoreResult,
+    artist_content_types: str | None,
+    prober: TitleProber | None,
+) -> tuple[content.Classification, content.PolicyOutcome, str | None, str | None]:
+    """Probe a would-be-auto candidate once, classify it and apply owner decision A.
+
+    Only ``result.decision == "auto"`` rows are probed during discovery (a ``force_pending``
+    row is already ``pending``, so it is never probed here).  ``probed_at`` records the
+    attempt (success or failure); ``probed_title`` only a success.  With no probe title the
+    stored title decides under the same rule.
+    """
+    row = conn.execute(
+        "SELECT content_type, probed_title, probed_at FROM video WHERE video_id = ?",
+        (candidate.video_id,),
+    ).fetchone()
+    current_raw = (
+        str(row["content_type"]) if row is not None and row["content_type"] is not None else ""
+    )
+    current_type: ContentType = (
+        cast(ContentType, current_raw) if current_raw in naming.content_types() else "music_video"
+    )
+    probed_title = (
+        str(row["probed_title"]) if row is not None and row["probed_title"] is not None else None
+    )
+    probed_at = str(row["probed_at"]) if row is not None and row["probed_at"] is not None else None
+    if (
+        result.decision == "auto"
+        and settings.probe_titles
+        and prober is not None
+        and probed_at is None
+    ):
+        fetched = prober.probe_title(candidate.video_id)
+        probed_at = _now()
+        if fetched is not None:
+            probed_title = fetched
+    if probed_title is not None:
+        classification = content.classify(probed_title, source="probe")
+    else:
+        classification = content.classify(candidate.title, source="title")
+    policy = content.apply_policy(
+        band=result.decision,
+        content_class=classification.content_class,
+        content_types_json=artist_content_types,
+        current_content_type=current_type,
+    )
+    return classification, policy, probed_title, probed_at
+
+
 def _persist(
     conn: sqlite3.Connection,
     *,
@@ -677,6 +734,10 @@ def _persist(
     match: TrackMatch,
     track: TrackCandidate | None,
     result: ScoreResult,
+    classification: content.Classification,
+    policy: content.PolicyOutcome,
+    probed_title: str | None = None,
+    probed_at: str | None = None,
 ) -> str:
     """Store the candidate + video rows; return ``inserted``/``updated``/``preserved``.
 
@@ -685,8 +746,12 @@ def _persist(
     resets a placed (or, later, failed/ignored) video back to ``discovered``.
     """
     now = _now()
-    signals_json = json.dumps(dict(result.signals), ensure_ascii=False)
-    status = result.decision
+    signals_json = json.dumps(
+        {**dict(result.signals), "content_class": classification.content_class},
+        ensure_ascii=False,
+    )
+    evidence_json = classification.evidence_json()
+    status = policy.decision
     song_title = (
         track.title if track is not None else display_song_title(candidate.title, artist_name)
     )
@@ -767,8 +832,8 @@ def _persist(
         # The human already decided this candidate: the video row keeps that decision.
         return outcome
 
-    video_decision = result.decision if result.decision in {"auto", "rejected"} else None
-    video_status = "rejected" if result.decision == "rejected" else "discovered"
+    video_decision = policy.decision if policy.decision in {"auto", "rejected"} else None
+    video_status = "rejected" if policy.decision == "rejected" else "discovered"
     video_existing = conn.execute(
         "SELECT status FROM video WHERE video_id = ?", (candidate.video_id,)
     ).fetchone()
@@ -779,14 +844,17 @@ def _persist(
             "INSERT INTO video (video_id, artist_id, track_ref_id, match_confidence, "
             "version_note, content_type, title, song_title, album, year, duration_s, "
             "published_at, views, channel_id, thumb_url, status, score, signals_json, "
-            "decision, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, 'music_video', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "decision, content_class, content_class_source, content_class_evidence, "
+            "probed_title, probed_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "?, ?)",
             (
                 candidate.video_id,
                 artist_id,
                 match.track_ref_id,
                 match.confidence if match.track_ref_id is not None else None,
                 match.version_note,
+                policy.content_type,
                 candidate.title,
                 song_title,
                 candidate.album,
@@ -799,6 +867,11 @@ def _persist(
                 result.score,
                 signals_json,
                 video_decision,
+                classification.content_class,
+                classification.source,
+                evidence_json,
+                probed_title,
+                probed_at,
                 now,
                 now,
             ),
@@ -808,7 +881,10 @@ def _persist(
             "UPDATE video SET artist_id = ?, track_ref_id = ?, match_confidence = ?, "
             "version_note = ?, title = ?, song_title = ?, album = ?, year = ?, duration_s = ?, "
             "views = COALESCE(?, views), channel_id = ?, thumb_url = ?, status = ?, score = ?, "
-            "signals_json = ?, decision = ?, updated_at = ? WHERE video_id = ?",
+            "signals_json = ?, decision = ?, content_type = ?, content_class = ?, "
+            "content_class_source = ?, content_class_evidence = ?, "
+            "probed_title = COALESCE(?, probed_title), probed_at = COALESCE(?, probed_at), "
+            "updated_at = ? WHERE video_id = ?",
             (
                 artist_id,
                 match.track_ref_id,
@@ -826,6 +902,12 @@ def _persist(
                 result.score,
                 signals_json,
                 video_decision,
+                policy.content_type,
+                classification.content_class,
+                classification.source,
+                evidence_json,
+                probed_title,
+                probed_at,
                 now,
                 candidate.video_id,
             ),
@@ -842,12 +924,16 @@ def discover_artist(
 ) -> ArtistDiscoveryReport:
     """Run the whole pipeline for one artist: collect → dedupe → median → score → store."""
     artist_row = conn.execute(
-        "SELECT id, name, mbid, backfill_depth FROM artist WHERE id = ?", (artist_id,)
+        "SELECT id, name, mbid, backfill_depth, content_types FROM artist WHERE id = ?",
+        (artist_id,),
     ).fetchone()
     if artist_row is None:
         raise ValueError(f"artist {artist_id} does not exist")
     artist_name = str(artist_row["name"])
     artist_mbid = str(artist_row["mbid"]) if artist_row["mbid"] is not None else None
+    artist_content_types = (
+        str(artist_row["content_types"]) if artist_row["content_types"] is not None else None
+    )
     backfill = as_int(artist_row["backfill_depth"]) or settings.backfill_depth
 
     channels = _channels(conn, artist_id)
@@ -897,6 +983,14 @@ def discover_artist(
     for candidate in raw:
         match, track = match_candidate(candidate, tracks, artist_name, settings)
         result = scoring.score(candidate_inputs(candidate, track), weights, median)
+        classification, policy, probed_title, probed_at = _screen_candidate(
+            conn,
+            settings,
+            candidate=candidate,
+            result=result,
+            artist_content_types=artist_content_types,
+            prober=sources.prober,
+        )
         outcome = _persist(
             conn,
             artist_id=artist_id,
@@ -905,12 +999,40 @@ def discover_artist(
             match=match,
             track=track,
             result=result,
+            classification=classification,
+            policy=policy,
+            probed_title=probed_title,
+            probed_at=probed_at,
         )
         if outcome in {"preserved", "unchanged"}:
             unchanged += 1
-        if result.decision == "auto":
+        if policy.held and outcome not in {"unchanged", "preserved"}:
+            record_event(
+                conn,
+                kind="candidate_held",
+                artist_id=artist_id,
+                video_id=candidate.video_id,
+                payload={
+                    "score": result.score,
+                    "content_class": classification.content_class,
+                    "source": classification.source,
+                    "marker": classification.marker,
+                },
+            )
+            logger.info(
+                "candidate held as non-official content",
+                extra={
+                    "event": "candidate_held",
+                    "artist_id": artist_id,
+                    "video_id": candidate.video_id,
+                    "score": result.score,
+                    "content_class": classification.content_class,
+                    "source": classification.source,
+                },
+            )
+        if policy.decision == "auto":
             auto += 1
-        elif result.decision == "pending":
+        elif policy.decision == "pending":
             pending += 1
         else:
             rejected += 1

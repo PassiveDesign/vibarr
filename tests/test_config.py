@@ -190,6 +190,35 @@ def test_negative_plex_video_section_id_is_rejected() -> None:
     assert "VIBARR_PLEX_VIDEO_SECTION_ID: must be a non-negative integer" in str(excinfo.value)
 
 
+def test_probe_settings_defaults_overrides_and_bounds() -> None:
+    defaults = load_settings({})
+    assert defaults.probe_titles is True
+    assert defaults.probe_timeout_s == 5
+    assert defaults.probe_limit == 500
+    overridden = load_settings(
+        {
+            "VIBARR_PROBE_TITLES": "false",
+            "VIBARR_PROBE_TIMEOUT_S": "3",
+            "VIBARR_PROBE_LIMIT": "10",
+        }
+    )
+    assert overridden.probe_titles is False
+    assert overridden.probe_timeout_s == 3
+    assert overridden.probe_limit == 10
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_PROBE_TIMEOUT_S": "0"})
+    assert "VIBARR_PROBE_TIMEOUT_S: must be 1–60" in str(excinfo.value)
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_PROBE_TIMEOUT_S": "61"})
+    assert "VIBARR_PROBE_TIMEOUT_S: must be 1–60" in str(excinfo.value)
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_PROBE_LIMIT": "0"})
+    assert "VIBARR_PROBE_LIMIT: must be 1–100000" in str(excinfo.value)
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings({"VIBARR_PROBE_TITLES": "maybe"})
+    assert "VIBARR_PROBE_TITLES: must be a boolean" in str(excinfo.value)
+
+
 def test_derived_values(settings: object) -> None:
     from vibarr.config import Settings
 

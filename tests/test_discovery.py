@@ -82,7 +82,7 @@ def scripted_enumerator(
     return enumerator, calls
 
 
-def make_settings(tmp_path: Path) -> Settings:
+def make_settings(tmp_path: Path, **overrides: str) -> Settings:
     from vibarr.config import load_settings
 
     return load_settings(
@@ -91,6 +91,7 @@ def make_settings(tmp_path: Path) -> Settings:
             "VIBARR_MUSIC_DIR": "/music",
             "VIBARR_MUSICVIDEOS_DIR": str(tmp_path / "musicvideos"),
             "VIBARR_API_KEY": "test-api-key",
+            **overrides,
         }
     )
 
@@ -180,9 +181,44 @@ def videos(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     }
 
 
-@pytest.fixture
-def seeded(tmp_path: Path) -> tuple[sqlite3.Connection, Settings]:
-    settings = make_settings(tmp_path)
+class FakeProber:
+    """Scripted oEmbed prober: records calls and returns per-video titles (or fails)."""
+
+    def __init__(
+        self, titles: Mapping[str, str | None] | None = None, *, fail: bool = False
+    ) -> None:
+        self._titles = dict(titles or {})
+        self._fail = fail
+        self.calls: list[str] = []
+
+    def probe_title(self, video_id: str) -> str | None:
+        self.calls.append(video_id)
+        if self._fail:
+            return None
+        return self._titles.get(video_id)
+
+
+class PlainTitlesYTMusic:
+    """Fixture replay whose auto-band upload titles carry no marker (plain titles)."""
+
+    def get_artist(self, channel_id: str) -> Mapping[str, object]:
+        del channel_id
+        return json.loads((FIXTURES / "ytmusic" / "artist_shelf.json").read_text(encoding="utf-8"))
+
+    def get_playlist(self, playlist_id: str, limit: int | None = None) -> Mapping[str, object]:
+        del playlist_id, limit
+        document = json.loads(
+            (FIXTURES / "ytmusic" / "videos_playlist.json").read_text(encoding="utf-8")
+        )
+        plain = {"aaaaaaaaaa1": "Artist One - Song One", "aaaaaaaaaa2": "Artist One - Song Two"}
+        for track in document["tracks"]:
+            if track["videoId"] in plain:
+                track["title"] = plain[track["videoId"]]
+        return document
+
+
+def _build_seeded(base: Path, **overrides: str) -> tuple[sqlite3.Connection, Settings]:
+    settings = make_settings(base, **overrides)
     conn = make_conn(settings)
     seed_artist(conn, backfill_depth=10)
     seed_channel(conn)
@@ -190,6 +226,12 @@ def seeded(tmp_path: Path) -> tuple[sqlite3.Connection, Settings]:
     seed_track(conn, 102, 1, "Song Two", duration_s=198)
     seed_track(conn, 103, 1, "Song Three", duration_s=245)
     conn.commit()
+    return conn, settings
+
+
+@pytest.fixture
+def seeded(tmp_path: Path) -> tuple[sqlite3.Connection, Settings]:
+    conn, settings = _build_seeded(tmp_path)
     yield conn, settings
     conn.close()
 
@@ -515,3 +557,318 @@ def test_rediscovers_preserves_failed_and_ignored(
     assert str(ignored["ignored_at"]) == NOW
     assert str(ignored["error_class"]) == "removed"
     assert int(candidates(conn)["aaaaaaaaaa1"]["score"]) == 95
+
+
+def _official_prober() -> FakeProber:
+    return FakeProber(
+        {
+            "aaaaaaaaaa1": "Artist One - Song One (Official Music Video)",
+            "aaaaaaaaaa2": "Artist One - Song Two (Official Music Video)",
+        }
+    )
+
+
+def test_official_probe_title_auto_accepts_and_stores_the_probe(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    prober = _official_prober()
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+        prober=prober,
+    )
+    report = discovery.discover_artist(settings, conn, 1, sources=sources)
+    row = videos(conn)["aaaaaaaaaa1"]
+    assert str(row["decision"]) == "auto"
+    assert str(row["content_class"]) == "official_music_video"
+    assert str(row["content_class_source"]) == "probe"
+    assert str(row["probed_title"]) == "Artist One - Song One (Official Music Video)"
+    assert row["probed_at"] is not None
+    assert str(candidates(conn)["aaaaaaaaaa1"]["status"]) == "auto"
+    assert report.auto == 2
+    signals = json.loads(str(row["signals_json"]))
+    assert signals["content_class"] == "official_music_video"
+
+
+def test_probed_non_video_and_unmarked_titles_are_held_pending(tmp_path: Path) -> None:
+    cases = (
+        ("(Official Audio)", "official_audio"),
+        ("(Official Lyric Video)", "official_lyric"),
+        ("(Visualizer)", "official_visualizer"),
+        ("(Official Live Video)", "live"),
+        ("", "unmarked"),
+    )
+    for index, (suffix, expected) in enumerate(cases):
+        base = tmp_path / f"case-{index}"
+        base.mkdir()
+        conn, settings = _build_seeded(base)
+        try:
+            prober = FakeProber(
+                {
+                    "aaaaaaaaaa1": f"Artist One - Song One {suffix}".strip(),
+                    "aaaaaaaaaa2": f"Artist One - Song Two {suffix}".strip(),
+                }
+            )
+            sources = discovery.DiscoverySources(
+                ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+                enumerator=scripted_enumerator()[0],
+                prober=prober,
+            )
+            report = discovery.discover_artist(settings, conn, 1, sources=sources)
+            row = videos(conn)["aaaaaaaaaa1"]
+            assert row["decision"] is None, suffix
+            assert str(row["status"]) == "discovered", suffix
+            assert str(row["content_class"]) == expected, suffix
+            assert str(row["content_class_source"]) == "probe", suffix
+            candidate = candidates(conn)["aaaaaaaaaa1"]
+            assert str(candidate["status"]) == "pending", suffix
+            assert candidate["decided_by"] is None, suffix
+            held = conn.execute(
+                "SELECT COUNT(*) FROM event WHERE kind = 'candidate_held' "
+                "AND video_id = 'aaaaaaaaaa1'"
+            ).fetchone()
+            assert int(held[0]) == 1, suffix
+            assert report.auto == 0, suffix
+        finally:
+            conn.close()
+
+
+def test_probe_failure_falls_back_to_the_stored_title(tmp_path: Path) -> None:
+    official_base = tmp_path / "official"
+    official_base.mkdir()
+    conn, settings = _build_seeded(official_base)
+    try:
+        sources = discovery.DiscoverySources(
+            ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+            enumerator=scripted_enumerator()[0],
+            prober=FakeProber(fail=True),
+        )
+        report = discovery.discover_artist(settings, conn, 1, sources=sources)
+        row = videos(conn)["aaaaaaaaaa1"]
+        assert str(row["decision"]) == "auto"
+        assert str(row["content_class"]) == "official_music_video"
+        assert str(row["content_class_source"]) == "title"
+        assert row["probed_title"] is None
+        assert row["probed_at"] is not None
+        assert report.auto == 2
+    finally:
+        conn.close()
+
+    plain_base = tmp_path / "plain"
+    plain_base.mkdir()
+    plain_conn, plain_settings = _build_seeded(plain_base)
+    try:
+        sources = discovery.DiscoverySources(
+            ytmusic=YtMusicAdapter(PlainTitlesYTMusic(), attempts=1),
+            enumerator=scripted_enumerator()[0],
+            prober=FakeProber(fail=True),
+        )
+        report = discovery.discover_artist(plain_settings, plain_conn, 1, sources=sources)
+        row = videos(plain_conn)["aaaaaaaaaa1"]
+        assert row["decision"] is None
+        assert str(row["content_class"]) == "unmarked"
+        assert str(row["content_class_source"]) == "title"
+        assert row["probed_title"] is None
+        assert row["probed_at"] is not None
+        assert report.auto == 0
+    finally:
+        plain_conn.close()
+
+
+def test_probe_is_skipped_for_the_review_band_and_when_probing_is_disabled(
+    seeded: tuple[sqlite3.Connection, Settings], tmp_path: Path
+) -> None:
+    conn, settings = seeded
+    prober = FakeProber({"aaaaaaaaaa7": "Artist One - Song Three (Official Music Video)"})
+    sources = discovery.DiscoverySources(enumerator=scripted_enumerator()[0], prober=prober)
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    assert prober.calls == []
+    assert str(candidates(conn)["aaaaaaaaaa7"]["source"]) == "search"
+    assert videos(conn)["aaaaaaaaaa7"]["probed_at"] is None
+    assert videos(conn)["aaaaaaaaaa2"]["probed_at"] is None
+
+    disabled_base = tmp_path / "disabled"
+    disabled_base.mkdir()
+    d_conn, disabled = _build_seeded(disabled_base, VIBARR_PROBE_TITLES="false")
+    try:
+        disabled_prober = _official_prober()
+        sources = discovery.DiscoverySources(
+            ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+            enumerator=scripted_enumerator()[0],
+            prober=disabled_prober,
+        )
+        discovery.discover_artist(disabled, d_conn, 1, sources=sources)
+        assert disabled_prober.calls == []
+        official_row = videos(d_conn)["aaaaaaaaaa1"]
+        assert str(official_row["decision"]) == "auto"
+        assert str(official_row["content_class_source"]) == "title"
+        assert official_row["probed_at"] is None
+    finally:
+        d_conn.close()
+
+    plain_base = tmp_path / "disabled-plain"
+    plain_base.mkdir()
+    p_conn, plain_disabled = _build_seeded(plain_base, VIBARR_PROBE_TITLES="false")
+    try:
+        plain_prober = _official_prober()
+        sources = discovery.DiscoverySources(
+            ytmusic=YtMusicAdapter(PlainTitlesYTMusic(), attempts=1),
+            enumerator=scripted_enumerator()[0],
+            prober=plain_prober,
+        )
+        discovery.discover_artist(plain_disabled, p_conn, 1, sources=sources)
+        assert plain_prober.calls == []
+        plain_row = videos(p_conn)["aaaaaaaaaa1"]
+        assert plain_row["decision"] is None
+        assert str(plain_row["content_class"]) == "unmarked"
+        assert plain_row["probed_at"] is None
+    finally:
+        p_conn.close()
+
+
+def test_a_cached_probe_is_reused_by_a_second_discovery_run(
+    seeded: tuple[sqlite3.Connection, Settings], tmp_path: Path
+) -> None:
+    conn, settings = seeded
+    prober = _official_prober()
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+        prober=prober,
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    first_calls = sorted(prober.calls)
+    assert first_calls == ["aaaaaaaaaa1", "aaaaaaaaaa2"]
+    before = {
+        video_id: (str(row["decision"]), str(row["content_class"]), row["probed_title"])
+        for video_id, row in videos(conn).items()
+    }
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    assert sorted(prober.calls) == first_calls
+    assert len(prober.calls) == 2
+    after = {
+        video_id: (str(row["decision"]), str(row["content_class"]), row["probed_title"])
+        for video_id, row in videos(conn).items()
+    }
+    assert after == before
+
+    failure_base = tmp_path / "cached-failure"
+    failure_base.mkdir()
+    f_conn, f_settings = _build_seeded(failure_base)
+    try:
+        f_prober = FakeProber(fail=True)
+        sources = discovery.DiscoverySources(
+            ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+            enumerator=scripted_enumerator()[0],
+            prober=f_prober,
+        )
+        discovery.discover_artist(f_settings, f_conn, 1, sources=sources)
+        assert len(f_prober.calls) == 2
+        discovery.discover_artist(f_settings, f_conn, 1, sources=sources)
+        assert len(f_prober.calls) == 2
+        row = videos(f_conn)["aaaaaaaaaa1"]
+        assert row["probed_title"] is None
+        assert row["probed_at"] is not None
+        assert str(row["decision"]) == "auto"
+    finally:
+        f_conn.close()
+
+
+def test_content_types_opt_in_lets_a_lyric_candidate_auto_accept_as_lyrics(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    conn.execute(
+        "UPDATE artist SET content_types = ? WHERE id = 1",
+        (
+            '{"music_video":true,"live":false,"lyrics":true,"concert":false,'
+            '"interview":false,"behind_the_scenes":false}',
+        ),
+    )
+    conn.commit()
+    prober = FakeProber(
+        {
+            "aaaaaaaaaa1": "Artist One - Song One (Official Lyric Video)",
+            "aaaaaaaaaa2": "Artist One - Song Two (Official Lyric Video)",
+        }
+    )
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+        prober=prober,
+    )
+    report = discovery.discover_artist(settings, conn, 1, sources=sources)
+    row = videos(conn)["aaaaaaaaaa1"]
+    assert str(row["decision"]) == "auto"
+    assert str(row["content_type"]) == "lyrics"
+    assert str(row["content_class"]) == "official_lyric"
+    assert report.auto == 2
+
+
+def test_signals_carry_the_content_class_and_shape_version_2(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    from test_scoring import SIGNAL_KEYS
+
+    conn, settings = seeded
+    prober = _official_prober()
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+        prober=prober,
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    signals = json.loads(str(videos(conn)["aaaaaaaaaa1"]["signals_json"]))
+    assert signals["version"] == 2
+    assert signals["content_class"] == "official_music_video"
+    assert set(signals) == SIGNAL_KEYS
+
+
+def test_rescreening_never_overrides_an_approved_or_rejected_human_decision(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+        prober=_official_prober(),
+    )
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    conn.execute(
+        "UPDATE candidate SET status = 'approved', decided_by = 'user' "
+        "WHERE video_id = 'aaaaaaaaaa1'"
+    )
+    conn.execute("UPDATE video SET decision = 'approved' WHERE video_id = 'aaaaaaaaaa1'")
+    conn.execute(
+        "UPDATE candidate SET status = 'rejected', decided_by = 'user' "
+        "WHERE video_id = 'aaaaaaaaaa6'"
+    )
+    conn.execute("UPDATE video SET decision = 'rejected' WHERE video_id = 'aaaaaaaaaa6'")
+    conn.execute(
+        "UPDATE video SET probed_title = NULL, probed_at = NULL WHERE video_id = 'aaaaaaaaaa2'"
+    )
+    conn.commit()
+    rescreening = discovery.DiscoverySources(
+        ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1),
+        enumerator=scripted_enumerator()[0],
+        prober=FakeProber(
+            {
+                "aaaaaaaaaa1": "Artist One - Song One (Official Audio)",
+                "aaaaaaaaaa2": "Artist One - Song Two (Official Audio)",
+            }
+        ),
+    )
+    report = discovery.discover_artist(settings, conn, 1, sources=rescreening)
+    approved_candidate = candidates(conn)["aaaaaaaaaa1"]
+    assert str(approved_candidate["status"]) == "approved"
+    assert str(approved_candidate["decided_by"]) == "user"
+    approved_video = videos(conn)["aaaaaaaaaa1"]
+    assert str(approved_video["decision"]) == "approved"
+    assert str(approved_video["content_class"]) == "official_music_video"
+    rejected_candidate = candidates(conn)["aaaaaaaaaa6"]
+    assert str(rejected_candidate["status"]) == "rejected"
+    assert str(rejected_candidate["decided_by"]) == "user"
+    assert str(videos(conn)["aaaaaaaaaa6"]["decision"]) == "rejected"
+    assert videos(conn)["aaaaaaaaaa2"]["decision"] is None
+    assert report.unchanged >= 2
