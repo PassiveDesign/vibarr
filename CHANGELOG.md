@@ -3,6 +3,59 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] — 2026-12-20
+
+### Added
+
+- **Content-type screening.** A new pure classifier (`vibarr/content.py`) reads an upload title —
+  and, after download, the `description`, `tags` and `live_status` from yt-dlp's `.info.json` — and
+  returns one of thirteen classes: `official_music_video`, `official_visualizer`, `official_lyric`,
+  `official_audio`, `live`, `concert`, `interview`, `behind_the_scenes`, `cover`, `remix`,
+  `instrumental`, `karaoke`, `unmarked`. Precedence is deterministic: lyric, visualizer, audio and
+  live markers beat a bare `official` word; `acoustic` is `live`; `Live at/from/in/on …` is
+  `concert`.
+- **Pre-download title probe and hold policy (owner decision A).** A would-be auto-accepted
+  candidate is probed once through YouTube oEmbed (read `title`); the title is cached on the row
+  (`probed_title`, `probed_at`). Only `official_music_video` auto-accepts: every other class and
+  `unmarked` is held in the review band (`decision=pending`) with the class stored, never
+  auto-accepted. A probe failure never fails discovery — the stored title decides under the same
+  rule. New settings `VIBARR_PROBE_TITLES` (true), `VIBARR_PROBE_TIMEOUT_S` (5),
+  `VIBARR_PROBE_LIMIT` (500).
+- **Per-artist opt-in.** When `artist.content_types` enables a class that has a naming token
+  (`lyrics`, `live`, `concert`, `interview`, `behind_the_scenes`), candidates of that class are not
+  held and the row's `content_type` is set to the matching naming type; defaults unchanged.
+- **Official-video download priority.** Download jobs for `official_music_video` rows are enqueued
+  at `job.priority` 10, every other job at 0 (sweep API, nightly sweep, check-now and retry); the
+  existing claim order `priority DESC, id ASC` spends the hourly budget on official videos first.
+- **Post-download reclassification.** After placement the `.info.json` / `.description` sidecars
+  already written beside every video are read and the class is persisted with its source and
+  evidence; a placement whose sidecar class differs from the pre-download class records a
+  `content_mismatch` event, otherwise `content_classified`. Nothing is deleted or moved.
+- **`classify-content` maintenance command.** Classifies stored rows from their titles with no
+  network; `--probe --limit N` fetches oEmbed titles for unprobed auto/review rows and holds auto or
+  queued-not-started rows whose class is not `official_music_video`, cancelling their queued
+  download jobs; walks placed videos reading their `.info.json` when present; idempotent; one JSON
+  summary line.
+- **UI.** Server-rendered content-class chips on `/ui/library`, `/ui/library/{artist_id}`,
+  `/ui/review` and `/ui/videos`; `/ui/review` gains a `?class=<name>` filter and official-first
+  ordering; held non-video rows stay approvable/rejectable. `content_class` is exposed by
+  `/api/videos` and `/api/library/artists/{id}`.
+
+### Changed
+
+- `signals_json` shape version 2: a `content_class` key (the class, or `null` when scoring ran
+  without screening).
+- Migration `0004_content_class.sql` adds nullable `content_class`, `content_class_source`,
+  `content_class_evidence`, `probed_title` and `probed_at` columns to `video`; existing rows are
+  unaffected and stay unclassified until the backfill runs.
+- `Vibarr/0.8.0` User-Agent literal (was a stale `0.7.0`).
+
+### Notes
+
+- No OCR, scene or frame analysis, and no new system packages: ffmpeg scene-cut and frame-hash
+  probes did not separate official videos from lyric/visualizer/audio uploads. OCR of video frames
+  stays a future option (docs/DECISIONS.md 59). IMVDb remains off.
+
 ## [0.7.1] — 2026-12-20
 
 ### Fixed

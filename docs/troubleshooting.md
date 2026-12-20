@@ -47,6 +47,8 @@ will fail with a clear error.
 | Everything lands in review | the auto-accept band is unreachable with the current weights, or the channel role is weak | the score breakdown in `/ui/review` shows exactly which signals paid out; weights are env-tunable |
 | Wrong videos accepted | scoring mis-calibrated for your library | raise `VIBARR_SCORE_AUTO_ACCEPT`, lower `VIBARR_SCORE_KEYWORD_PENALTY` hits, or reject and tune `VIBARR_SCORE_W_*` |
 | `ytmusicapi` failures | YouTube Music throttles automated clients | discovery is cached per sweep; re-run later. Channel enumeration and search are independent fallbacks |
+| A high-scoring candidate is pending with an `official_lyric` / `official_audio` / `official_visualizer` / `live` / `unmarked` chip instead of auto (log event `candidate_held`) | Owner decision A: only `official_music_video` auto-accepts; anything else that would have auto-accepted is held in review with its class stored | Approve it on `/ui/review` (the row downloads with the default naming) or enable that class for the artist in `artist.content_types` (e.g. `{"lyrics": true}`) so its candidates are not held; classes without a naming token (audio, visualizer, cover, remix, instrumental, karaoke, unmarked) have no switch and stay in review |
+| Log line `probe_failed` / a row with `probed_at` but no `probed_title` that was held `pending` | the oEmbed title probe failed (timeout, 4xx, network) — discovery never fails on a probe; the stored title decides under the same rule | Nothing to fix: the row is held unless its stored title is an official music video, and a failed probe is cached (`probed_at` set) so it is not retried; approve it in review if it is wanted |
 
 ---
 
@@ -67,6 +69,7 @@ will fail with a clear error.
 | Files appear with `-video.mp4.part` | a crash mid-placement | next start removes orphaned `.part` files |
 | A download failed with `FileNotFoundError` on `tvshow.nfo.part` (v0.7.0) | two concurrent downloads of the same artist shared one `.part` temp name | upgrade to v0.7.1 (every write now uses a unique `*.part` temp); **Retry** the video on `/ui/problems` |
 | Log shows `show_sidecar_failed` | a show-level sidecar (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg`) could not be written; the video and episode NFO are already placed | nothing urgent: the next download for that artist or `python -m vibarr.cli nfo-refresh` rewrites it |
+| Event `content_mismatch` for a downloaded video | the placed file's `.info.json` (title, description, tags, live status) classified differently from the pre-download class | Nothing is deleted or moved; the row's `content_class` and `content_class_source` show the sidecar verdict — inspect it on `/ui/videos`; `python -m vibarr.cli classify-content` re-applies the same classification to every placed video |
 
 A dead job keeps its `error` and `attempts`. `Retry` grants exactly one more attempt; if it fails again the job is
 dead again — that is deliberate, so a permanently broken video cannot loop.

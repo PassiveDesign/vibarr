@@ -387,3 +387,92 @@ were open, what was decided, and what it costs. The three decisions the brief se
     keeps its `Depends(require_ui_auth)`. `unraid/vibarr.xml` `<WebUI>` becomes
     `http://[IP]:[PORT:8484]/ui/library` and README/troubleshooting name `/ui/library` as the start page
     with the Basic-auth note (findings §4.1–4.3).
+
+---
+
+## Content-type screening (v0.8.0)
+
+54. **Owner decision A: only `official_music_video` auto-accepts; every other class and `unmarked`
+    that would have auto-accepted is held `pending` with the class stored.** `content.apply_policy`
+    maps a scoring band + class + the artist's `content_types` to `(decision, content_type, held)`:
+    `rejected` stays rejected, `pending` stays pending, `official_music_video` keeps its band, an
+    opt-in-enabled class keeps its band and takes the naming `content_type`, and any other class
+    (including `unmarked`) in the `auto` band becomes `pending` (held). Thresholds are unchanged
+    (auto 80, review 50); `force_pending` is folded into the band before the policy runs; human
+    `approved`/`rejected` decisions are never overridden by re-discovery (`discovery._persist`
+    returns `preserved` for `decided_by = 'user'`, findings §1.3) or by re-classification (the
+    backfill skips `approved`/`rejected` rows) (findings §1.2–1.3, §2.1–2.4).
+55. **The classifier is a pure module, `vibarr/content.py`, with a thirteen-class enum and one
+    ordered marker table.** Classes: `official_music_video`, `official_visualizer`,
+    `official_lyric`, `official_audio`, `live`, `concert`, `interview`, `behind_the_scenes`,
+    `cover`, `remix`, `instrumental`, `karaoke`, `unmarked`. Title rules are first-match-wins in
+    table order — interview, behind the scenes, concert (`\bconcert\b` or `live at/from/in/on`),
+    live, `acoustic` (→ `live`), session/unplugged, karaoke, instrumental, cover, remix, lyric
+    (official lyric video / lyric visualiser / `lyrics?`), visualizer (`official visual` /
+    `visuali[sz]er`), audio (`official audio` / bracketed `(audio)` / `audio only`), then the
+    official-video variants (`official [hd|4k|animated|music|remastered …] video [remastered]`,
+    `clip officiel`, standalone `MV`/`M/V`). A lyric, visualizer, audio or live marker beats a
+    bare `official` word; `Official Live Video` is `live`; a bare `official` never qualifies and
+    `unofficial video` matches nothing (leading word boundary). When the title is `unmarked` the
+    sidecar tier runs: `live_status != "not_live"` (or `was_live`) → `live`, then description
+    rules (`Music video by … performing` → official music video; a `Lyrics:` heading line → lyric;
+    `Official Audio` or `Listen to … now` → audio), then an exact-match tag table; else
+    `unmarked` (findings §1.1, §2.1–2.2, §8.3, §8.18).
+56. **The pre-download probe is one cached YouTube oEmbed lookup, and a failure falls back to the
+    stored title.** `GET https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D<id>`
+    with a browser-like User-Agent, `VIBARR_PROBE_TIMEOUT_S` (5 s) and at most one retry
+    (`PROBE_ATTEMPTS = 2`), reading `title` (oembed.org/docs, findings §V8-OPEN QUESTIONS 3). Only
+    would-be-auto candidates (`result.decision == "auto"`) are probed during discovery; the review
+    band is probed only by `classify-content --probe --limit N`; `VIBARR_PROBE_TITLES` (true)
+    disables probing. `probed_title` caches a success and `probed_at` records every attempt, so a
+    failure (no title) is cached too and never re-probed. A probe failure never fails discovery:
+    with no `probed_title` the stored title decides under the same rule — stored
+    `official_music_video` stays auto-eligible, anything else or `unmarked` is held. `unmarked`
+    after a successful probe stays `pending` (findings §3.1–3.2, §8.12, §8.23).
+57. **Per-artist opt-in is limited to the five existing naming tokens; `content_type` keeps its
+    naming semantics; the class lives in migration `0004` and `signals_json` version 2.**
+    `OPT_IN_KEY` maps `official_lyric → lyrics`, `live → live`, `concert → concert`,
+    `interview → interview`, `behind_the_scenes → behind_the_scenes`; an enabled class is not held
+    and its row's `content_type` is the matching naming type. Every other class (visualizer, audio,
+    cover, remix, instrumental, karaoke, `unmarked`) has no key and stays `music_video`/held. The
+    opt-in parse is deliberately stricter than `_content_type_enabled` (an absent key is disabled
+    here, enabled there) so the default is held. `0004_content_class.sql` adds nullable
+    `content_class`, `content_class_source` (`title|probe|info_json|description`),
+    `content_class_evidence` (JSON `{marker, match, field}`), `probed_title`, `probed_at` on
+    `video` with no defaults and no other schema change; `signals_json` gains `content_class` and
+    `SIGNALS_VERSION = 2`; `content_class` is exposed by `/api/videos`,
+    `/api/library/artists/{id}` and the UI (findings §1.2, §1.5–1.7, §2.5, §8.8–8.10, §8.20).
+58. **Official-video download jobs get `job.priority` 10, everything else 0, decided inside
+    `enqueue_download_jobs`.** `download.download_job_priority(content_class)` returns 10 for
+    `official_music_video` and 0 otherwise; `enqueue_download_jobs` applies
+    `max(priority, download_job_priority(video.content_class))` per video, so the sweep API, the
+    nightly `enqueue_sweep`, the UI check-now form and the CLI sweep all inherit it without edits;
+    `retry_video` and `retry_job` apply the same rule. The claim SQL `ORDER BY priority DESC, id
+    ASC` is unchanged (`_claimed_download_jobs`), so the hourly budget is spent on official videos
+    first (findings §4.1–4.4, §8.5, §8.16).
+59. **Post-download reclassification reads the sidecars every download already writes; nothing is
+    deleted or moved and there is no OCR, scene or frame analysis.** After placement
+    (`download.download_video`, between `_sidecars` and `_clear_staging`) the placed
+    `<stem>.info.json` (+ `<stem>.description` fallback) is classified from its real `title`,
+    `description`, `tags` and `live_status` (with `was_live: true` mapped to `was_live`); the class,
+    source and evidence are written only when they changed and `content_mismatch` (the pre-download
+    class differed) or `content_classified` is recorded. `decision`, `status` and files are never
+    touched. ffmpeg probes (scene cuts 0–10 at threshold 0.3, unique 1 fps frame hashes 37–90 per
+    90 s) did not separate the classes and tesseract/PIL are absent, so OCR of frames stays a
+    future option and IMVDb stays off (findings §5.1–5.2, §8.7, §8.14 and the brief's verified
+    facts table).
+60. **`classify-content` is a maintenance command with no job row: titles with no network,
+    `--probe --limit N` for oEmbed, held auto rows cancelled, placed sidecars walked, idempotent,
+    one JSON line.** `reclassify.backfill` runs a title pass over every row (writing content
+    columns only where the source is NULL/`title`/`probe`, never over a sidecar class), probes at
+    most `--limit` rows per run — `probed_at IS NULL`, `status IN ('discovered','queued')`,
+    `decision = 'auto'` or NULL, auto rows first then by score — and applies the hold policy only
+    to `decision IS NULL`/`'auto'` rows: an `auto` row in `discovered`/`queued` whose class is not
+    `official_music_video` becomes `decision = NULL` (held), `status` back to `discovered` when it
+    was `queued`, and its `queued` download jobs are cancelled (`state = 'cancelled'`); rows that
+    are downloading, placed, failed, ignored, approved or rejected keep their decision. A second
+    pass reclassifies placed videos from `<stem>.info.json` (skipping missing ones, `placed_missing`)
+    and reports `scanned, updated, unchanged, probed, probe_failed, held, jobs_cancelled,
+    placed_checked, placed_updated, placed_missing`. `--probe` ignores `VIBARR_PROBE_TITLES`
+    (explicit operator request, the `nfo-refresh`/`VIBARR_WRITE_NFO` precedent) (findings §4.5,
+    §5.3, §8.13).

@@ -22,12 +22,12 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.7.1**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.8.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in
 [`docs/operations.md`](docs/operations.md) §2. v0.3.0 adds the read-only Library browse page (`/ui/library`),
-which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged. v0.6.1 bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0) in the image so YouTube's `n` challenge is solved without a manual `pip install`. v0.7.0 adds the Plex series layout: `VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a Plex TV library (one show folder per artist, `Season 01`, `Artist - S01E01 - Song.mp4` episodes with `tvshow.nfo`, `<episodedetails>` NFOs and show/episode artwork) for a TV Shows-type library with Plex's first-party **Plex NFO Series** agent, persists Season 01 episode numbers (migration 0003, never renumbered), and adds `upgrade-share` to migrate an existing share tree in place; `kodi`, `plex` and inline names are unchanged. v0.7.1 makes the hourly download budget a hard cap (completed downloads in the rolling hour plus jobs in flight, with an exact CLI sweep claim), writes sidecars through unique .part temp names so concurrent downloads of one artist cannot collide (show-level sidecar failures no longer fail a downloaded video), and redirects / and /ui to /ui/library.
+which lists every artist with its known music videos marked obtained or not. v0.4.0 adds the Problems page (`/ui/problems`) for failed and ignored downloads with Retry/Ignore/Unignore, and failed downloads are no longer retried automatically. v0.5.0 adds Plex metadata for the Music Videos library: `VIBARR_NFO_PROFILE=plex` writes a Kodi `<movie>` NFO plus Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR`, `nfo-refresh` backfills existing files and `VIBARR_PLEX_VIDEO_SECTION_ID` optionally refreshes that section. v0.6.0 writes music-videos-share filenames without the Plex type token (`Artist - Title.mp4`) so a Movies-type Music Videos library indexes them as items, and adds `rename-share` to rename existing share files, their sidecars and `video.path`; inline names are unchanged. v0.6.1 bundles yt-dlp's EJS challenge-solver scripts (`yt-dlp-ejs` 0.9.0) in the image so YouTube's `n` challenge is solved without a manual `pip install`. v0.7.0 adds the Plex series layout: `VIBARR_NFO_PROFILE=plex-series` writes the music-videos share as a Plex TV library (one show folder per artist, `Season 01`, `Artist - S01E01 - Song.mp4` episodes with `tvshow.nfo`, `<episodedetails>` NFOs and show/episode artwork) for a TV Shows-type library with Plex's first-party **Plex NFO Series** agent, persists Season 01 episode numbers (migration 0003, never renumbered), and adds `upgrade-share` to migrate an existing share tree in place; `kodi`, `plex` and inline names are unchanged. v0.7.1 makes the hourly download budget a hard cap (completed downloads in the rolling hour plus jobs in flight, with an exact CLI sweep claim), writes sidecars through unique .part temp names so concurrent downloads of one artist cannot collide (show-level sidecar failures no longer fail a downloaded video), and redirects / and /ui to /ui/library. v0.8.0 adds content-type screening: a pure classifier tags every candidate with one of thirteen content classes from the upload title (and, after download, from the .info.json description, tags and live status), a cached YouTube oEmbed title probe runs before a would-be auto-accept, only official_music_video auto-accepts (every other class and unmarked is held in review with its tag, per-artist opt-in through artist.content_types), official-video download jobs queue at priority 10, placed videos are reclassified from their .info.json, classify-content backfills existing rows, and the library/review/videos pages show class chips with a /ui/review?class=<name> filter (official videos first).
 
 ---
 
@@ -165,6 +165,9 @@ with a message naming every offending variable.
 | `VIBARR_SCORE_W_*` | see `.env.example` | individual signal weights |
 | `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
 | `VIBARR_DURATION_TOLERANCE_S` | `25` | hard duration ceiling for a match |
+| `VIBARR_PROBE_TITLES` | `true` | probe a would-be auto-accepted candidate's real YouTube title through oEmbed before deciding; `false` classifies the stored title only (the review band is never probed in discovery) |
+| `VIBARR_PROBE_TIMEOUT_S` | `5` | per-request oEmbed timeout in seconds (1–60; at most one retry) |
+| `VIBARR_PROBE_LIMIT` | `500` | default `N` for `classify-content --probe`: the most oEmbed titles one run fetches |
 | `VIBARR_WRITE_NFO` | `true` | Kodi-style musicvideo NFO + artwork beside each file |
 | `VIBARR_NFO_PROFILE` | `kodi` | `kodi` = Kodi musicvideo NFO beside every file (default); `plex` = Kodi movie NFO + Plex local-artwork names for files under `VIBARR_MUSICVIDEOS_DIR` (Plex NFO Movie agent); `plex-series` = Plex NFO Series TV layout for that share (artist = show, `Season 01`, `S01E01` episodes, `tvshow.nfo` + `episodedetails` NFOs + show/episode art — a TV Shows-type Plex library); inline files keep `kodi` |
 | `VIBARR_IMVDB_ENABLED` / `VIBARR_IMVDB_KEY` / `VIBARR_IMVDB_ENTITY_CSV` | off | optional secondary source; search API is retired |
@@ -180,6 +183,31 @@ with a message naming every offending variable.
 | `VIBARR_LOG_LEVEL` | `INFO` | JSON logs on stdout |
 
 [`.env.example`](.env.example) is the complete, commented list.
+
+---
+
+## Content-type screening (v0.8.0)
+
+Vibarr classifies every candidate's upload title (and, after download, the `.info.json` / `.description` sidecars) into one of thirteen content classes: `official_music_video`, `official_visualizer`, `official_lyric`, `official_audio`, `live`, `concert`, `interview`, `behind_the_scenes`, `cover`, `remix`, `instrumental`, `karaoke`, `unmarked`. Precedence is deterministic: lyric, visualizer, audio and live markers beat a bare `official` word; `acoustic` is `live`; `Live at/from/in/on …` is `concert`; a bare `official` never qualifies.
+
+**Only `official_music_video` auto-accepts.** A would-be auto-accepted candidate is probed once through YouTube oEmbed (`VIBARR_PROBE_TITLES`, `true`) to read the real upload `title` (YT Music titles strip the "(Official Audio / Lyric Video / Visualizer)" suffix); the title is cached on the row (`probed_title`, `probed_at`). Every other class — and `unmarked` — that would have auto-accepted is held in the review band (`decision=pending`) with its class stored, never auto-accepted; candidates that were already pending stay pending (tagged), below `review_min` stay rejected, thresholds are unchanged (auto 80, review 50), and human `approved`/`rejected` decisions are never overridden. A probe failure never fails discovery: the stored title decides under the same rule, and a failed probe is cached (`probed_at` set) so it is not retried.
+
+Per-artist opt-in: enabling a class that has a naming token in `artist.content_types` (`lyrics`, `live`, `concert`, `interview`, `behind_the_scenes`) lets that class download normally and sets the row's `content_type` to the matching naming type; classes without a naming token (visualizer, audio, cover, remix, instrumental, karaoke, unmarked) have no switch and stay held in review. Defaults are unchanged (only `music_video` on).
+
+Download jobs for `official_music_video` rows are enqueued at `job.priority` 10 and every other download job at 0 (sweep API, nightly sweep, check-now and retry); the existing claim order `priority DESC, id ASC` spends the hourly budget on official videos first.
+
+After placement the `.info.json` / `.description` sidecars already written beside every video are read and the class is persisted with its source (`info_json`/`description`) and evidence; a placement whose sidecar class differs from the pre-download class records a `content_mismatch` event, otherwise `content_classified`. Nothing is deleted or moved. There is no OCR, scene or frame analysis in this release (ffmpeg scene-cut and frame-hash probes did not separate the classes; OCR of video frames is a future option), and IMVDb stays off.
+
+The maintenance command classifies existing rows from their stored titles with no network; `--probe --limit N` fetches oEmbed titles for unprobed auto/review rows (cached, at most `N` per run), holds auto or queued-not-started rows whose class is not `official_music_video` and cancels their `queued` download jobs, and walks placed videos reading their `.info.json` when present; it is idempotent and prints one JSON summary line:
+
+```bash
+docker exec vibarr python -m vibarr.cli classify-content
+# {"scanned": 18721, "updated": 0, "unchanged": 18721, "probed": 0, "probe_failed": 0,
+#  "held": 0, "jobs_cancelled": 0, "placed_checked": 0, "placed_updated": 0, "placed_missing": 0}
+docker exec vibarr python -m vibarr.cli classify-content --probe --limit 500
+```
+
+Run `classify-content --probe` before the next `discover` (the probe is sequential and cached; the review band is only probed by this command); a second run reports no changes. It creates no job row, and `--probe` is an explicit operator request that ignores `VIBARR_PROBE_TITLES`.
 
 ---
 
@@ -376,7 +404,7 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
 
-`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password).
+`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password). `/ui/review?class=<name>` filters the review queue by content class (official videos first).
 
 ---
 
@@ -402,6 +430,8 @@ Python 3.12+. Tests never touch the network: every adapter has a replayable fixt
 the run if a socket opens. Layout: `vibarr/adapters` (one per external service), `vibarr/download.py` (engine),
 `vibarr/naming.py` (Plex-legal names), `vibarr/nfo.py` (NFO profiles + series sidecars),
 `vibarr/series.py` (persisted episode numbers, show metadata), `vibarr/upgrade.py` (share upgrade),
+`vibarr/content.py` (pure content classifier + hold policy), `vibarr/reclassify.py` (content backfill),
+`vibarr/adapters/oembed.py` (YouTube oEmbed title probe),
 `vibarr/storage.py` (atomic writes), `vibarr/plex_refresh.py`, `vibarr/notify.py`, `vibarr/api` + `vibarr/ui`
 (HTTP), `vibarr/cli.py` (subcommands).
 
