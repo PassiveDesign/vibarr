@@ -215,6 +215,7 @@ class VideoRecord:
     downloaded_at: str | None = None
     quality: str | None = None
     episode_number: int | None = None
+    content_class: str | None = None
 
     @property
     def song(self) -> str:
@@ -377,6 +378,7 @@ _VIDEO_RECORD_COLUMNS: Final[str] = (
     "v.video_id, v.artist_id, v.title, v.song_title, v.album, v.year, "
     "v.content_type, v.duration_s, v.channel_id, v.uploader, v.description, v.status, "
     "v.path, v.episode_number, v.track_ref_id, v.published_at, v.downloaded_at, v.quality, "
+    "v.content_class, "
     "a.name AS artist_name, a.mbid AS artist_mbid, "
     "t.title AS track_title, t.filename AS track_filename, t.path AS track_path, "
     "t.album_title AS track_album, t.album_year AS track_year, "
@@ -438,6 +440,7 @@ def _video_record(row: sqlite3.Row) -> VideoRecord:
         downloaded_at=(str(row["downloaded_at"]) if row["downloaded_at"] is not None else None),
         quality=str(row["quality"]) if row["quality"] is not None else None,
         episode_number=(int(row["episode_number"]) if row["episode_number"] is not None else None),
+        content_class=(str(row["content_class"]) if row["content_class"] is not None else None),
     )
 
 
@@ -1520,15 +1523,31 @@ def mark_retry_state(conn: sqlite3.Connection, video_id: str, *, actor: str = "u
     return cursor.rowcount > 0
 
 
+#: Download jobs for official music videos outrank everything else (VIBARR-8).
+OFFICIAL_VIDEO_PRIORITY: Final[int] = 10
+
+
+def download_job_priority(content_class: str | None) -> int:
+    """``job.priority`` for one download: 10 for ``official_music_video``, else 0."""
+    return OFFICIAL_VIDEO_PRIORITY if content_class == "official_music_video" else 0
+
+
 def enqueue_download_jobs(
     conn: sqlite3.Connection, videos: Sequence[VideoRecord], *, priority: int = 0
 ) -> list[int]:
-    """Enqueue one ``download`` job per video, skipping ids already queued or running."""
+    """Enqueue one ``download`` job per video, skipping ids already queued or running.
+
+    ``priority`` is the base for every job; an ``official_music_video`` row is promoted to
+    at least :data:`OFFICIAL_VIDEO_PRIORITY` (10) whatever the base.
+    """
     enqueued: list[int] = []
     for video in videos:
         if pending_download_job(conn, video.video_id) is not None:
             continue
-        job_id = worker.enqueue(conn, "download", {"video_id": video.video_id}, priority=priority)
+        job_priority = max(priority, download_job_priority(video.content_class))
+        job_id = worker.enqueue(
+            conn, "download", {"video_id": video.video_id}, priority=job_priority
+        )
         conn.execute(
             "UPDATE video SET status = 'queued', updated_at = ? WHERE video_id = ?",
             (now_iso(), video.video_id),
@@ -1536,6 +1555,29 @@ def enqueue_download_jobs(
         enqueued.append(job_id)
     conn.commit()
     return enqueued
+
+
+def cancel_queued_download_jobs(
+    conn: sqlite3.Connection,
+    video_ids: Sequence[str],
+    *,
+    error: str = "held as non-official content",
+) -> int:
+    """Cancel only ``queued`` download jobs for ``video_ids``; returns the cancelled count.
+
+    Mirrors the ``payload_json LIKE`` convention of :func:`pending_download_job`; running,
+    done, failed, dead and already-cancelled jobs are never touched.  The caller commits.
+    """
+    now = now_iso()
+    cancelled = 0
+    for video_id in video_ids:
+        cursor = conn.execute(
+            "UPDATE job SET state = 'cancelled', error = ?, updated_at = ? "
+            "WHERE type = 'download' AND state = 'queued' AND payload_json LIKE ?",
+            (error, now, f'%"video_id": "{video_id}"%'),
+        )
+        cancelled += cursor.rowcount
+    return cancelled
 
 
 def _claimed_download_jobs(conn: sqlite3.Connection, limit: int) -> list[tuple[int, str]]:

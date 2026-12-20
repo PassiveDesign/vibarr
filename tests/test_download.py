@@ -1891,3 +1891,44 @@ def test_pool_claims_nothing_while_paused(tmp_path: Path) -> None:
         assert done == 3
     finally:
         pool.stop()
+
+
+def test_official_video_download_jobs_are_queued_at_priority_10_and_claimed_first(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    try:
+        seed_library(
+            conn, settings, video_id="aaaaaaaaaa1", song_title="Song One", with_track=False
+        )
+        seed_library(
+            conn, settings, video_id="aaaaaaaaaa2", song_title="Song Two", with_track=False
+        )
+        conn.execute(
+            "UPDATE video SET content_class = 'official_music_video' WHERE video_id = 'aaaaaaaaaa2'"
+        )
+        conn.commit()
+        records = list(download.downloadable_videos(conn))
+        others = [record for record in records if record.video_id != "aaaaaaaaaa2"]
+        official = [record for record in records if record.video_id == "aaaaaaaaaa2"]
+        assert len(others) == 1
+        assert len(official) == 1
+        job_ids = download.enqueue_download_jobs(conn, [*others, *official])
+        assert len(job_ids) == 2
+        rows = conn.execute(
+            "SELECT id, payload_json, priority FROM job WHERE type = 'download' ORDER BY id"
+        ).fetchall()
+        by_video = {
+            str(json.loads(str(row["payload_json"]))["video_id"]): int(row["priority"])
+            for row in rows
+        }
+        assert by_video == {"aaaaaaaaaa1": 0, "aaaaaaaaaa2": 10}
+        official_job_id = max(job_ids)
+        claimed = download._claimed_download_jobs(conn, 1)
+        assert claimed == [(official_job_id, "aaaaaaaaaa2")]
+        assert download.download_job_priority("official_music_video") == 10
+        assert download.download_job_priority(None) == 0
+        assert download.download_job_priority("unmarked") == 0
+    finally:
+        conn.close()

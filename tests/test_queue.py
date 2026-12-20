@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from m3_fixtures import connect, m3_settings, seed_library
 
-from vibarr import db, worker
+from vibarr import db, scheduler, worker
 from vibarr.api.app import create_app
 from vibarr.config import Settings
 
@@ -293,3 +293,63 @@ def test_queue_retry_of_a_failed_job_clears_the_failure_fields(client: TestClien
     assert row["error_class"] is None
     assert row["error_message"] is None
     assert row["failed_at"] is None
+
+
+def test_check_now_sweep_and_retry_enqueue_official_videos_at_priority_10(
+    client: TestClient,
+) -> None:
+    conn = db_conn(client)
+    try:
+        conn.execute(
+            "UPDATE video SET content_class = 'official_music_video' WHERE video_id = 'aaaaaaaaaa2'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def latest_priorities() -> dict[str, int]:
+        conn_local = db_conn(client)
+        try:
+            rows = conn_local.execute(
+                "SELECT payload_json, priority FROM job WHERE type = 'download' ORDER BY id"
+            ).fetchall()
+        finally:
+            conn_local.close()
+        latest: dict[str, int] = {}
+        for row in rows:
+            video_id = str(json.loads(str(row["payload_json"]))["video_id"])
+            latest[video_id] = int(row["priority"])
+        return latest
+
+    def reset() -> None:
+        conn_local = db_conn(client)
+        try:
+            conn_local.execute("UPDATE job SET state = 'cancelled' WHERE type = 'download'")
+            conn_local.execute(
+                "UPDATE video SET status = 'discovered' "
+                "WHERE video_id IN ('aaaaaaaaaa1', 'aaaaaaaaaa2')"
+            )
+            conn_local.commit()
+        finally:
+            conn_local.close()
+
+    assert client.post("/api/queue/sweep", headers=auth(), json={}).status_code == 200
+    assert latest_priorities() == {"aaaaaaaaaa1": 0, "aaaaaaaaaa2": 10}
+
+    reset()
+    assert scheduler.enqueue_sweep(client.app.state.settings) == 2
+    assert latest_priorities() == {"aaaaaaaaaa1": 0, "aaaaaaaaaa2": 10}
+
+    reset()
+    conn = db_conn(client)
+    try:
+        conn.execute(
+            "UPDATE video SET status = 'failed' WHERE video_id IN ('aaaaaaaaaa1', 'aaaaaaaaaa2')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    for video_id in ("aaaaaaaaaa1", "aaaaaaaaaa2"):
+        response = client.post(f"/api/videos/{video_id}/retry", headers=auth())
+        assert response.status_code == 200
+    assert latest_priorities() == {"aaaaaaaaaa1": 0, "aaaaaaaaaa2": 10}

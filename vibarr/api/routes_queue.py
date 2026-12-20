@@ -101,13 +101,22 @@ def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") -> 
             detail=f"only failed or dead jobs can be retried (state is {state!r})",
         )
     attempts = int(row["attempts"])
-    conn.execute(
-        "UPDATE job SET state = 'queued', max_attempts = ?, error = NULL, "
-        "next_attempt_at = ?, updated_at = ? WHERE id = ?",
-        (attempts + 1, worker.now_iso(), worker.now_iso(), job_id),
-    )
+    priority = int(row["priority"])
     payload = _payload(row["payload_json"])
     video_id = payload.get("video_id")
+    if str(row["type"]) == "download" and isinstance(video_id, str):
+        video_row = conn.execute(
+            "SELECT content_class FROM video WHERE video_id = ?", (video_id,)
+        ).fetchone()
+        raw_class = video_row["content_class"] if video_row is not None else None
+        content_class = raw_class if isinstance(raw_class, str) else None
+        priority = download.download_job_priority(content_class)
+    now = worker.now_iso()
+    conn.execute(
+        "UPDATE job SET state = 'queued', max_attempts = ?, priority = ?, error = NULL, "
+        "next_attempt_at = ?, updated_at = ? WHERE id = ?",
+        (attempts + 1, priority, now, now, job_id),
+    )
     if isinstance(video_id, str):
         download.mark_retry_state(conn, video_id, actor=actor)
     _event(

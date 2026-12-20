@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime
-from typing import Final, cast
+from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
@@ -292,7 +292,6 @@ def select_videos(
 
 _IGNORABLE_STATUSES: tuple[str, ...] = ("discovered", "failed", "skipped", "queued")
 _RETRYABLE_STATUSES: tuple[str, ...] = ("failed", "ignored")
-RETRY_JOB_PRIORITY: Final[int] = 1
 
 
 def retry_video(
@@ -310,8 +309,13 @@ def retry_video(
     if existing is not None:
         job_id, job_created = existing, False
     else:
+        raw_class = row["content_class"]
+        content_class = raw_class if isinstance(raw_class, str) else None
         job_id = worker.enqueue(
-            conn, "download", {"video_id": video_id}, priority=RETRY_JOB_PRIORITY
+            conn,
+            "download",
+            {"video_id": video_id},
+            priority=download_engine.download_job_priority(content_class),
         )
         job_created = True
     download_engine.mark_retry_state(conn, video_id, actor=actor)

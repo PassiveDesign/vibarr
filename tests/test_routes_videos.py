@@ -362,7 +362,7 @@ def test_retry_from_failed_creates_a_job_and_clears_the_fields(client: TestClien
         assert job is not None
         assert job["type"] == "download"
         assert job["state"] == "queued"
-        assert int(job["priority"]) == 1
+        assert int(job["priority"]) == 0
         assert int(job["attempts"]) == 0
         assert json.loads(str(job["payload_json"])) == {"video_id": "aaaaaaaaaa1"}
         candidate = conn.execute(
