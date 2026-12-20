@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Final, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
-from vibarr import db, faststart, naming, nfo, series, storage, worker
+from vibarr import db, faststart, naming, nfo, reclassify, series, storage, worker
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.imvdb import ImvdbAdapter, ImvdbVideo, entity_id_map
 from vibarr.adapters.ytdlp import (
@@ -1306,6 +1306,7 @@ def download_video(
         nfo.embed_metadata(target, metadata)
 
     _sidecars(staging, video.video_id, target)
+    reclassify.record_placement_classification(conn, video.video_id, video.title, target)
     _clear_staging(staging)
 
     size = target.stat().st_size

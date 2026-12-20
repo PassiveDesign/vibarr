@@ -27,11 +27,13 @@ from vibarr import (
     discovery,
     download,
     nfo,
+    reclassify,
     rename,
     sync,
     upgrade,
     worker,
 )
+from vibarr.adapters import oembed
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.musicbrainz import MusicBrainzAdapter
 from vibarr.api.app import create_app
@@ -292,6 +294,35 @@ def _upgrade_share(settings: Settings) -> int:
     return 0
 
 
+def _classify_content(settings: Settings, *, probe: bool = False, limit: int | None = None) -> int:
+    """Classify stored videos by content type and re-apply the hold policy.
+
+    A maintenance command like ``nfo-refresh``: no job row and one JSON summary line.
+    Without ``--probe`` it never touches the network; ``--probe`` is an explicit operator
+    request and therefore ignores ``VIBARR_PROBE_TITLES``.
+    """
+    try:
+        settings.config_dir.mkdir(parents=True, exist_ok=True)
+        db.migrate(settings.db_path)
+        conn = db.connect(settings.db_path)
+        try:
+            prober = oembed.build_prober(settings) if probe else None
+            report = reclassify.backfill(
+                conn,
+                probe=probe,
+                limit=max(0, limit if limit is not None else settings.probe_limit),
+                prober=prober,
+            )
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - surface a maintenance failure as exit 1
+        logger.exception("classify-content failed", extra={"event": "classify_content_failed"})
+        print(json.dumps({"error": type(exc).__name__}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    print(json.dumps(report.as_dict(), ensure_ascii=False))
+    return 0
+
+
 def _run(argv: Sequence[str], *, timeout: float) -> None:
     """Run one installer command; raise with a short reason when it fails."""
     completed = subprocess.run(  # noqa: S603 - argv built locally
@@ -346,6 +377,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "upgrade-share",
         help="move an existing music-videos share into the Plex series layout (plex-series)",
     )
+    classify = subcommands.add_parser(
+        "classify-content",
+        help="classify stored videos by content type and re-apply the hold policy",
+    )
+    classify.add_argument(
+        "--probe",
+        action="store_true",
+        default=False,
+        help=(
+            "fetch YouTube oEmbed titles for unprobed auto and review rows "
+            "(cached; at most --limit)"
+        ),
+    )
+    classify.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="maximum oEmbed probes this run (default VIBARR_PROBE_LIMIT)",
+    )
     subcommands.add_parser("version", help="print the version and exit")
     return parser
 
@@ -395,6 +445,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "upgrade-share":
         return _upgrade_share(settings)
+
+    if command == "classify-content":
+        return _classify_content(settings, probe=bool(args.probe), limit=args.limit)
 
     milestone = _IMPLEMENTED_IN.get(command, "a later milestone")
     print(f"{command}: implemented in {milestone}", file=sys.stderr)

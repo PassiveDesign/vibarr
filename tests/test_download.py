@@ -26,7 +26,7 @@ from m3_fixtures import (
     stub_control,
 )
 
-from vibarr import download, faststart, nfo, series, storage, worker
+from vibarr import download, faststart, nfo, reclassify, series, storage, worker
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
@@ -1932,3 +1932,144 @@ def test_official_video_download_jobs_are_queued_at_priority_10_and_claimed_firs
         assert download.download_job_priority("unmarked") == 0
     finally:
         conn.close()
+
+
+def test_placement_classifies_the_video_from_its_info_json_and_emits_content_classified(
+    tmp_path: Path,
+) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    try:
+        seed_library(conn, settings)
+        outcome = download.download_video(settings, conn, VIDEO_ID)
+        assert outcome.path is not None
+        assert outcome.path.is_file()
+        row = conn.execute(
+            "SELECT content_class, content_class_source, content_class_evidence FROM video "
+            "WHERE video_id = ?",
+            (VIDEO_ID,),
+        ).fetchone()
+        assert row is not None
+        assert row["content_class"] == "unmarked"
+        assert row["content_class_source"] == "info_json"
+        evidence = json.loads(str(row["content_class_evidence"]))
+        assert set(evidence) == {"marker", "match", "field"}
+        assert evidence["field"] in {"title", "description", "tags", "live_status", None}
+        classified = events(conn, "content_classified")
+        assert len(classified) == 1
+        assert outcome.path.exists()
+    finally:
+        conn.close()
+
+
+def test_placement_emits_content_mismatch_when_the_sidecar_class_differs(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    try:
+        seed_library(conn, settings)
+        conn.execute(
+            "UPDATE video SET content_class = 'official_music_video', "
+            "content_class_source = 'probe' WHERE video_id = ?",
+            (VIDEO_ID,),
+        )
+        conn.commit()
+        outcome = download.download_video(settings, conn, VIDEO_ID)
+        assert outcome.path is not None
+        assert outcome.path.is_file()
+        row = conn.execute(
+            "SELECT content_class, content_class_source FROM video WHERE video_id = ?",
+            (VIDEO_ID,),
+        ).fetchone()
+        assert row is not None
+        assert row["content_class"] == "unmarked"
+        assert row["content_class_source"] == "info_json"
+        mismatches = events(conn, "content_mismatch")
+        assert len(mismatches) == 1
+        body = payload(mismatches[0])
+        assert body["previous_class"] == "official_music_video"
+        assert body["content_class"] == "unmarked"
+        assert body["source"] == "info_json"
+        assert isinstance(body["evidence"], dict)
+        assert str(body["path"]) == str(outcome.path)
+        assert events(conn, "content_classified") == []
+        placed = events(conn, "file_placed")
+        assert len(placed) == 1
+    finally:
+        conn.close()
+
+
+def test_sidecar_classification_reads_description_tags_and_live_status(tmp_path: Path) -> None:
+    uploaded = "Artist One - Song One (Official Music Video)"
+
+    def write_sidecars(
+        name: str, info: dict[str, object] | None = None, description: str | None = None
+    ) -> Path:
+        directory = tmp_path / name
+        directory.mkdir()
+        target = directory / "Artist One - Song One.mp4"
+        if info is not None:
+            (directory / f"{target.stem}.info.json").write_text(json.dumps(info), encoding="utf-8")
+        if description is not None:
+            (directory / f"{target.stem}.description").write_text(description, encoding="utf-8")
+        return target
+
+    vevo = reclassify.sidecar_classification(
+        "Artist One - Song One",
+        write_sidecars(
+            "vevo",
+            {"description": "Music video by Fixture Artist performing Fixture Song\nMore."},
+        ),
+    )
+    assert vevo is not None
+    assert (vevo.content_class, vevo.source) == ("official_music_video", "info_json")
+
+    lyrics = reclassify.sidecar_classification(
+        "Artist One - Song One",
+        write_sidecars("lyrics", description="Songs.\n\nLyrics:\nline one\n"),
+    )
+    assert lyrics is not None
+    assert (lyrics.content_class, lyrics.source) == ("official_lyric", "description")
+
+    official_audio = reclassify.sidecar_classification(
+        "Artist One - Song One", write_sidecars("audio", description="Official Audio")
+    )
+    assert official_audio is not None
+    assert official_audio.content_class == "official_audio"
+
+    listen = reclassify.sidecar_classification(
+        "Artist One - Song One",
+        write_sidecars(
+            "listen", description="Listen to 'Fixture Song' now: https://example.test/x"
+        ),
+    )
+    assert listen is not None
+    assert listen.content_class == "official_audio"
+
+    was_live = reclassify.sidecar_classification(
+        "Artist One - Song One", write_sidecars("was-live", {"live_status": "was_live"})
+    )
+    assert was_live is not None
+    assert was_live.content_class == "live"
+
+    was_live_flag = reclassify.sidecar_classification(
+        "Artist One - Song One", write_sidecars("was-live-flag", {"was_live": True})
+    )
+    assert was_live_flag is not None
+    assert was_live_flag.content_class == "live"
+
+    tagged = reclassify.sidecar_classification(
+        "Artist One - Song One",
+        write_sidecars("tagged", {"tags": ["official lyric video"]}),
+    )
+    assert tagged is not None
+    assert tagged.content_class == "official_lyric"
+
+    unmarked = reclassify.sidecar_classification(
+        uploaded, write_sidecars("unmarked", {"title": "Fixture Upload Title"})
+    )
+    assert unmarked is not None
+    assert unmarked.content_class == "unmarked"
+    assert unmarked.source == "info_json"
+
+    missing = reclassify.sidecar_classification(uploaded, write_sidecars("missing"))
+    assert missing is None
