@@ -27,6 +27,7 @@
       </td>
       <td>
         <a href="https://www.youtube.com/watch?v={{ video.video_id }}" rel="noreferrer">{{ video.title }}</a>
+        {% if video.content_class %}<span class="chip chip-{{ video.content_class }}">{{ video.content_class }}</span>{% endif %}
         <div class="muted">{{ video.video_id }}</div>
       </td>
       <td>{{ video.artist }}</td>

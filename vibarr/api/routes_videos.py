@@ -118,6 +118,7 @@ def video_payload(row: sqlite3.Row) -> dict[str, object]:
         "failure_count": int(row["failure_count"]) if row["failure_count"] is not None else 0,
         "ignored_at": str(row["ignored_at"]) if row["ignored_at"] is not None else None,
         "content_type": str(row["content_type"]),
+        "content_class": str(row["content_class"]) if row["content_class"] is not None else None,
         "signals": _decode_signals(row["signals_json"]),
         "candidate": candidate,
     }
@@ -261,6 +262,8 @@ def select_videos(
     decision: str | None = None,
     error_class: str | None = None,
     pending_only: bool = False,
+    class_filter: str | None = None,
+    official_first: bool = False,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[int, list[sqlite3.Row]]:
@@ -281,10 +284,18 @@ def select_videos(
         parameters.append(error_class)
     if pending_only:
         clauses.append("v.decision IS NULL")
+    if class_filter is not None:
+        clauses.append("v.content_class = ?")
+        parameters.append(class_filter)
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    order_by = (
+        "ORDER BY (v.content_class = 'official_music_video') DESC, v.score DESC, v.video_id ASC"
+        if official_first
+        else "ORDER BY v.score DESC, v.video_id ASC"
+    )
     total_row = conn.execute(f"SELECT COUNT(*) FROM video v{where}", tuple(parameters)).fetchone()
     rows = conn.execute(
-        f"{_VIDEO_SELECT}{where} ORDER BY v.score DESC, v.video_id ASC LIMIT ? OFFSET ?",
+        f"{_VIDEO_SELECT}{where} {order_by} LIMIT ? OFFSET ?",
         (*parameters, limit, offset),
     ).fetchall()
     return (int(total_row[0]) if total_row is not None else 0), list(rows)

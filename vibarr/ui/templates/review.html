@@ -7,6 +7,8 @@
   and unapproved-channel rows always land here, whatever they score.
 </p>
 
+<form method="get" action="/ui/review" class="class-filter"><label>content class <select name="class"><option value="">all classes</option>{% for name in classes %}<option value="{{ name }}" {% if name == content_class %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label><button type="submit">Filter</button>{% if content_class %}<a href="/ui/review">Clear</a>{% endif %}</form>
+
 {% if videos %}
 <ul class="review-list">
   {% for video in videos %}
@@ -17,6 +19,7 @@
       {% endif %}
       <div class="review-title">
         <h2>{{ video.title }}</h2>
+        {% if video.content_class %}<span class="chip chip-{{ video.content_class }}">{{ video.content_class }}</span>{% endif %}
         <p class="muted">
           {{ video.artist }}{% if video.album %} — {{ video.album }}{% endif %}
           {% if video.year %} ({{ video.year }}){% endif %}

@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import parse_qs, urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
-from vibarr import channels, download, library, plex_refresh, worker
+from vibarr import channels, content, download, library, plex_refresh, worker
 from vibarr.api import routes_queue, routes_videos
 from vibarr.api.deps import get_db, get_settings
 from vibarr.api.routes_artists import _artist_row, artist_summaries
@@ -151,7 +151,13 @@ def library_page(request: Request, q: str = "") -> HTMLResponse:
     return templates.TemplateResponse(
         request=request,
         name="library.html",
-        context={**base_context(request), "artists": artists, "total": len(artists), "q": q},
+        context={
+            **base_context(request),
+            "artists": artists,
+            "total": len(artists),
+            "q": q,
+            "classes_by_artist": library.class_counts(conn),
+        },
     )
 
 
@@ -270,16 +276,30 @@ async def problems_unignore_form(request: Request, video_id: str) -> RedirectRes
 
 
 @router.get("/review", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
-def review_page(request: Request) -> HTMLResponse:
-    """The pending review queue: score breakdown, thumbnail, approve/reject."""
+def review_page(
+    request: Request,
+    content_class: str | None = Query(default=None, alias="class"),
+) -> HTMLResponse:
+    """The pending review queue: score breakdown, thumbnail, approve/reject, class filter."""
     conn = get_db(request)
+    selected = content_class if content_class in content.CLASSES else None
     total, rows = routes_videos.select_videos(
-        conn, status_filter="discovered", pending_only=True, limit=200
+        conn,
+        status_filter="discovered",
+        pending_only=True,
+        class_filter=selected,
+        official_first=True,
+        limit=200,
     )
     return templates.TemplateResponse(
         request=request,
         name="review.html",
-        context={"videos": [routes_videos.video_payload(row) for row in rows], "total": total},
+        context={
+            "videos": [routes_videos.video_payload(row) for row in rows],
+            "total": total,
+            "content_class": selected or "",
+            "classes": list(content.CLASSES),
+        },
     )
 
 

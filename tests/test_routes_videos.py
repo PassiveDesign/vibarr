@@ -92,9 +92,9 @@ def seed(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "INSERT INTO video (video_id, artist_id, title, song_title, status, score, "
-        "signals_json, decision, created_at, updated_at) "
+        "signals_json, decision, content_class, created_at, updated_at) "
         "VALUES ('aaaaaaaaaa2', 1, 'Artist One - Unmatched Thing', 'Unmatched Thing', "
-        "'rejected', 40, ?, 'rejected', ?, ?)",
+        "'rejected', 40, ?, 'rejected', 'official_lyric', ?, ?)",
         (json.dumps({**SIGNALS, "score": 40}), NOW, NOW),
     )
     conn.commit()
@@ -615,3 +615,13 @@ def test_bogus_video_id_is_404(client: TestClient) -> None:
     for action in ("retry", "ignore", "unignore"):
         response = client.post(f"/api/videos/no-such-video/{action}", headers=auth())
         assert response.status_code == 404
+
+
+def test_video_payload_exposes_content_class(client: TestClient) -> None:
+    body = client.get("/api/videos", headers=auth()).json()
+    by_id = {video["video_id"]: video for video in body["videos"]}
+    assert by_id["aaaaaaaaaa1"]["content_class"] is None
+    assert by_id["aaaaaaaaaa2"]["content_class"] == "official_lyric"
+    assert client.get("/api/videos/aaaaaaaaaa1", headers=auth()).json()["content_class"] is None
+    single = client.get("/api/videos/aaaaaaaaaa2", headers=auth()).json()
+    assert single["content_class"] == "official_lyric"

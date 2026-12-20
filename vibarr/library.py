@@ -35,7 +35,8 @@ _KNOWN_NOT_OBTAINED: Final[str] = f"({KNOWN_SQL} AND NOT {OBTAINED_SQL})"
 
 VIDEO_COLUMNS: Final[str] = (
     "v.video_id, v.title, v.song_title, v.album, v.year, v.duration_s, v.content_type, "
-    "v.status, v.decision, v.thumb_url, v.score, v.published_at, v.quality, v.size_bytes, v.path"
+    "v.content_class, v.status, v.decision, v.thumb_url, v.score, v.published_at, v.quality, "
+    "v.size_bytes, v.path"
 )
 
 
@@ -168,8 +169,22 @@ def library_videos(conn: sqlite3.Connection, artist_id: int) -> list[sqlite3.Row
     return [cast(sqlite3.Row, row) for row in rows]
 
 
+def class_counts(conn: sqlite3.Connection) -> dict[int, dict[str, int]]:
+    """Per-artist counts of known videos by content class (NULL counted as unclassified)."""
+    rows = conn.execute(
+        "SELECT v.artist_id, COALESCE(v.content_class, 'unclassified') AS cls, "
+        f"COUNT(*) AS n FROM video v WHERE {KNOWN_SQL} "
+        "GROUP BY v.artist_id, COALESCE(v.content_class, 'unclassified') "
+        "ORDER BY v.artist_id, cls"
+    ).fetchall()
+    counts: dict[int, dict[str, int]] = {}
+    for row in rows:
+        counts.setdefault(int(row["artist_id"]), {})[str(row["cls"])] = int(row["n"])
+    return counts
+
+
 def library_video_payload(row: sqlite3.Row) -> dict[str, object]:
-    """The exact 17-key JSON shape of one library video."""
+    """The exact 18-key JSON shape of one library video."""
     return {
         "video_id": str(row["video_id"]),
         "title": str(row["title"]),
@@ -178,6 +193,7 @@ def library_video_payload(row: sqlite3.Row) -> dict[str, object]:
         "year": int(row["year"]) if row["year"] is not None else None,
         "duration_s": int(row["duration_s"]) if row["duration_s"] is not None else None,
         "content_type": str(row["content_type"]),
+        "content_class": str(row["content_class"]) if row["content_class"] is not None else None,
         "status": str(row["status"]),
         "decision": str(row["decision"]) if row["decision"] is not None else None,
         "thumb_url": str(row["thumb_url"]) if row["thumb_url"] is not None else None,

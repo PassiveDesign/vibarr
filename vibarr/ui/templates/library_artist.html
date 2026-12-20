@@ -33,6 +33,7 @@
       </td>
       <td>
         <a href="https://www.youtube.com/watch?v={{ v.video_id }}" rel="noreferrer" target="_blank">{{ v.song_title or v.title }}</a>
+        {% if v.content_class %}<span class="chip chip-{{ v.content_class }}">{{ v.content_class }}</span>{% endif %}
       </td>
       <td>{{ v.album or "—" }}</td>
       <td>{{ v.year or "—" }}</td>

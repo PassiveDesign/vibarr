@@ -24,6 +24,7 @@ VIDEO_KEYS = {
     "year",
     "duration_s",
     "content_type",
+    "content_class",
     "status",
     "decision",
     "thumb_url",
