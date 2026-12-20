@@ -39,6 +39,7 @@ SIGNAL_KEYS = {
     "release_year",
     "views",
     "keywords",
+    "content_class",
 }
 
 
@@ -119,12 +120,13 @@ def test_every_case_matches_the_hand_computed_table(
         assert result.signals["keywords"]["hits"] == expected["keywords"], case["video_id"]
 
 
-def test_signals_json_has_the_exact_version_1_shape(settings: Settings) -> None:
+def test_signals_json_has_the_exact_version_2_shape(settings: Settings) -> None:
     batch = BATCHES[0]
     case, result = evaluate(batch, settings)[0]
     signals = result.signals
     assert set(signals) == SIGNAL_KEYS
-    assert signals["version"] == SIGNALS_VERSION == 1
+    assert signals["version"] == SIGNALS_VERSION == 2
+    assert signals["content_class"] is None
     assert set(signals["source_match"]) == {"matched", "via", "points"}
     assert set(signals["channel_role"]) == {"role", "points"}
     assert set(signals["official_marker"]) == {"matched", "points"}

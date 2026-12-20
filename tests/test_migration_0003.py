@@ -144,7 +144,7 @@ def test_migration_0003_adds_episode_numbers_and_keeps_every_row(tmp_path: Path)
         conn.close()
     assert len(before_rows) == 8
 
-    assert db.migrate(db_path) == [3]
+    assert db.migrate(db_path) == [3, 4]
 
     conn = db.connect(db_path)
     try:
@@ -217,7 +217,7 @@ def test_migration_0003_numbers_placed_rows_chronologically_nulls_last_and_tie_b
     finally:
         conn.close()
 
-    assert db.migrate(db_path) == [3]
+    assert db.migrate(db_path) == [3, 4]
 
     conn = db.connect(db_path)
     try:
@@ -237,7 +237,7 @@ def test_migration_0003_numbers_placed_rows_chronologically_nulls_last_and_tie_b
 def test_migration_0003_index_is_unique_per_artist_and_a_rerun_is_a_no_op(tmp_path: Path) -> None:
     db_path = tmp_path / "vibarr.db"
     _seed_0002_db(db_path, tmp_path)
-    assert db.migrate(db_path) == [3]
+    assert db.migrate(db_path) == [3, 4]
     conn = db.connect(db_path)
     try:
         before = _numbers(conn)

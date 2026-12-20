@@ -16,7 +16,7 @@ from vibarr.config import Settings, load_settings
 API_KEY = "test-api-key"
 NOW = "2026-12-10T00:00:00Z"
 SIGNALS = {
-    "version": 1,
+    "version": 2,
     "score": 95,
     "decision": "pending",
     "hard_rejects": [],
@@ -27,6 +27,7 @@ SIGNALS = {
     "release_year": {"album_year": 2010, "published_year": 2010, "points": 5},
     "views": {"video_views": 1000, "artist_median": 900, "points": 5},
     "keywords": {"hits": [], "points": 0},
+    "content_class": None,
 }
 
 

@@ -2,8 +2,8 @@
 
 Pure functions only: no I/O, no database, no network.  Every weight, threshold and keyword
 comes from :class:`ScoreWeights`, and the result records the contribution of *each* rule in
-``signals_json`` (version 1) so a stored score can always be explained and re-computed from
-stored rows alone.
+``signals_json`` (version 2, which adds ``content_class``) so a stored score can always be
+explained and re-computed from stored rows alone.
 
 Rules, in the plan's exact order:
 
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from vibarr.config import Settings
 
 #: ``signals_json`` shape version — tests assert on these exact keys.
-SIGNALS_VERSION = 1
+SIGNALS_VERSION = 2
 
 #: Candidates with a known view count needed before a batch median is trusted (plan §0.5).
 MEDIAN_MIN_CANDIDATES = 3
@@ -115,7 +115,7 @@ class KeywordsSignal(TypedDict):
     points: int
 
 
-class SignalsV1(TypedDict):
+class SignalsV2(TypedDict):
     """The one ``signals_json`` shape shared by ``candidate`` and ``video`` (plan §0.5)."""
 
     version: int
@@ -129,6 +129,7 @@ class SignalsV1(TypedDict):
     release_year: ReleaseYearSignal
     views: ViewsSignal
     keywords: KeywordsSignal
+    content_class: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +192,7 @@ class ScoreResult:
 
     score: int
     decision: Decision
-    signals: SignalsV1
+    signals: SignalsV2
     hard_rejects: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
@@ -314,7 +315,7 @@ def score(
     else:
         decision = "rejected"
 
-    signals: SignalsV1 = {
+    signals: SignalsV2 = {
         "version": SIGNALS_VERSION,
         "score": final_score,
         "decision": decision,
@@ -344,6 +345,7 @@ def score(
             "points": views_points,
         },
         "keywords": {"hits": list(hits), "points": keyword_points},
+        "content_class": None,
     }
     return ScoreResult(
         score=final_score,
