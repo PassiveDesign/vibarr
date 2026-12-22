@@ -329,3 +329,52 @@ def test_missing_lidarr_configuration_is_reported(tmp_path: Path) -> None:
     with pytest.raises(AdapterError):
         sync.sync_all(settings, conn)
     conn.close()
+
+
+def _upsert(
+    conn: sqlite3.Connection, *, monitored: bool = True, has_track_files: bool | None = True
+) -> int:
+    artist_id, _ = sync.upsert_artist(
+        conn,
+        name="Artist One",
+        mbid="fixture-mbid",
+        sort_name=None,
+        lidarr_artist_id=None,
+        plex_rating_key=None,
+        monitored=monitored,
+        overview=None,
+        has_track_files=has_track_files,
+        skip_without_tracks=has_track_files is not None,
+    )
+    return artist_id
+
+
+def _enabled(conn: sqlite3.Connection, artist_id: int) -> int:
+    row = conn.execute("SELECT enabled FROM artist WHERE id = ?", (artist_id,)).fetchone()
+    return int(row["enabled"])
+
+
+def test_artist_is_enabled_once_track_files_appear(tmp_path: Path) -> None:
+    conn = make_conn(make_settings(tmp_path))
+    artist_id = _upsert(conn, has_track_files=False)
+    assert _enabled(conn, artist_id) == 0
+    assert _upsert(conn, has_track_files=True) == artist_id
+    assert _enabled(conn, artist_id) == 1
+    conn.close()
+
+
+def test_artist_is_enabled_once_monitored_again(tmp_path: Path) -> None:
+    conn = make_conn(make_settings(tmp_path))
+    artist_id = _upsert(conn, monitored=False)
+    assert _enabled(conn, artist_id) == 0
+    assert _upsert(conn, monitored=True) == artist_id
+    assert _enabled(conn, artist_id) == 1
+    conn.close()
+
+
+def test_plex_pass_does_not_re_enable_an_artist_lidarr_disabled(tmp_path: Path) -> None:
+    conn = make_conn(make_settings(tmp_path))
+    artist_id = _upsert(conn, monitored=False)
+    assert _upsert(conn, monitored=True, has_track_files=None) == artist_id
+    assert _enabled(conn, artist_id) == 0
+    conn.close()

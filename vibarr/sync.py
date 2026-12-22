@@ -6,6 +6,7 @@ Import rules (plan §M1):
 * ``monitored`` is honoured — an unmonitored artist is stored with ``enabled = 0``;
 * with ``VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS`` and inline output, an artist with no track
   files stays stored and visible but is not swept (``enabled = 0``);
+* ``enabled`` is derived on every Lidarr sync, and Plex never changes it;
 * **only tracks that have a file are imported** — a fileless track can never be matched or
   named inline, and ``track_ref.filename``/``path`` are NOT NULL by design;
 * ``track_ref.filename`` and ``path`` are the exact strings from Lidarr's ``trackFile.path``
@@ -287,15 +288,15 @@ def upsert_artist(
         return int(cursor.lastrowid or 0), True
 
     artist_id = int(existing)
-    enabled = (
-        0
-        if disable
-        else int(
-            conn.execute("SELECT enabled FROM artist WHERE id = ?", (artist_id,)).fetchone()[
-                "enabled"
-            ]
-        )
-    )
+    if disable:
+        enabled = 0
+    elif has_track_files is not None:
+        # Lidarr reported both inputs of the rule, so the automatic state is known again.
+        enabled = 1
+    else:
+        # Plex knows neither: keep what the last Lidarr pass decided.
+        row = conn.execute("SELECT enabled FROM artist WHERE id = ?", (artist_id,)).fetchone()
+        enabled = int(row["enabled"])
     conn.execute(
         "UPDATE artist SET name = ?, sort_name = COALESCE(?, sort_name), "
         "mbid = COALESCE(?, mbid), lidarr_artist_id = COALESCE(?, lidarr_artist_id), "
