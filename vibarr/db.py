@@ -1,9 +1,12 @@
 """SQLite connection helper and the forward-only, idempotent migration runner.
 
-One writer thread owns the database; readers work under WAL.  Every connection applies the
-same PRAGMAs.  Migrations are numbered SQL files applied in lexical order, one transaction
-per file, recorded in ``schema_migrations``; re-running the runner is a no-op.  There are no
-down-migrations.
+Several threads and processes write to the database: the API handlers (which share one
+connection), the worker, the download pool, the scheduler and CLI commands.  WAL lets readers
+run beside a writer, and SQLite's own lock admits one writer at a time.  Every connection
+applies the same PRAGMAs.
+
+Migrations are numbered SQL files applied in lexical order, one transaction per file, recorded
+in ``schema_migrations``; re-running the runner is a no-op.  There are no down-migrations.
 """
 
 from __future__ import annotations

@@ -1,6 +1,7 @@
 """Job-queue runner: ``queued`` → ``running`` → ``done | failed | dead``.
 
-The worker is the single writer.  A failed attempt increments ``attempts`` and schedules
+The worker runs the job types in :data:`WORKER_JOB_TYPES`; it is not the only database writer
+(see :mod:`vibarr.db`).  A failed attempt increments ``attempts`` and schedules
 ``next_attempt_at`` with jittered exponential backoff; once ``max_attempts`` is reached the
 job is ``dead``.  At startup every ``running`` job is re-queued (the process that owned it
 is gone).  Every job runs inside :func:`vibarr.log.job_context` so each JSON log line — and
