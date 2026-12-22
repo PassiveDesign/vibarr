@@ -582,9 +582,14 @@ class ClaimBudget:
 
 
 def in_flight_downloads(conn: sqlite3.Connection) -> int:
-    """Download job rows currently ``running`` (claimed by the pool or a CLI sweep)."""
+    """Download jobs currently ``running`` for a video (claimed by the pool or a CLI sweep).
+
+    The CLI ``sweep`` wrapper job is also a running ``download`` row, but it has no
+    ``video_id`` and downloads nothing itself, so it takes no slot and no budget.
+    """
     row = conn.execute(
-        "SELECT COUNT(*) FROM job WHERE type = 'download' AND state = 'running'"
+        "SELECT COUNT(*) FROM job WHERE type = 'download' AND state = 'running' "
+        "AND payload_json LIKE '%\"video_id\":%'"
     ).fetchone()
     return int(row[0]) if row is not None else 0
 

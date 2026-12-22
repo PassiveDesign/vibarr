@@ -27,7 +27,7 @@ from m3_fixtures import (
     stub_control,
 )
 
-from vibarr import download, faststart, nfo, reclassify, series, storage, worker
+from vibarr import cli, download, faststart, nfo, reclassify, series, storage, worker
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
@@ -2241,3 +2241,23 @@ def test_reject_between_claim_and_start_stops_the_download(tmp_path: Path) -> No
     assert row["status"] == "rejected"
     assert events(conn, "file_placed") == []
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"VIBARR_CONCURRENCY": "1"}, {"VIBARR_MAX_DOWNLOADS_PER_HOUR": "1"}]
+)
+def test_cli_sweep_does_not_count_its_own_job(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], overrides: dict[str, str]
+) -> None:
+    settings = m3_settings(tmp_path, **overrides)
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    conn.close()
+
+    assert cli._sweep(settings, (), None) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[0] == "1 new, 0 changed"
+    result = json.loads(lines[-1])
+    assert result["state"] == "done"
+    assert result["new"] == 1
+    assert result["queued"] == 0
