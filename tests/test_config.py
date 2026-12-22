@@ -346,3 +346,46 @@ def test_configured_handler_redacts_a_logged_exception() -> None:
         httpx_logger.setLevel(saved[2])
     assert "call failed" in stream.getvalue()
     assert secret not in stream.getvalue()
+
+
+def _record_chown(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, int, bool]]:
+    calls: list[tuple[str, int, int, bool]] = []
+
+    def fake_chown(path: str, uid: int, gid: int, *, follow_symlinks: bool = True) -> None:
+        calls.append((str(path), uid, gid, follow_symlinks))
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", fake_chown)
+    return calls
+
+
+def test_chown_config_dir_never_follows_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path.resolve() / "config"
+    (config / "tools").mkdir(parents=True)
+    (config / "vibarr.db").write_bytes(b"")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_bytes(b"")
+    (config / "dir-link").symlink_to(outside)
+    (config / "dangling").symlink_to(tmp_path / "missing")
+
+    calls = _record_chown(monkeypatch)
+    assert cli.chown_config_dir(config, 1000, 1001) is True
+    names = ("tools", "vibarr.db", "dir-link", "dangling")
+    assert {call[0] for call in calls} == {str(config), *(str(config / name) for name in names)}
+    assert {call[1:] for call in calls} == {(1000, 1001, False)}
+
+
+def test_chown_config_dir_resolves_a_symlinked_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = tmp_path.resolve() / "real"
+    real.mkdir()
+    link = tmp_path / "config"
+    link.symlink_to(real)
+
+    calls = _record_chown(monkeypatch)
+    assert cli.chown_config_dir(link, 1000, 1001) is True
+    assert calls == [(str(real), 1000, 1001, False)]

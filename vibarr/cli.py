@@ -61,17 +61,16 @@ def chown_config_dir(path: Path, puid: int, pgid: int) -> bool:
     """Give the dropped user ownership of the appdata directory (``/config`` only).
 
     The music and music-videos trees are never chowned — they are the operator's library.
+    A symlink inside the directory changes owner itself; its target is left alone.
     """
     if os.geteuid() != 0:
         return False
     if not path.exists():
         return False
-    for root, dirs, files in os.walk(path):
-        os.chown(root, puid, pgid)
-        for name in dirs:
-            os.chown(os.path.join(root, name), puid, pgid)
-        for name in files:
-            os.chown(os.path.join(root, name), puid, pgid)
+    for root, dirs, files in os.walk(path.resolve()):
+        os.chown(root, puid, pgid, follow_symlinks=False)
+        for name in (*dirs, *files):
+            os.chown(os.path.join(root, name), puid, pgid, follow_symlinks=False)
     return True
 
 
