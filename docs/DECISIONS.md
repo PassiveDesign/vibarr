@@ -30,19 +30,22 @@ were open, what was decided, and what it costs. The three decisions the brief se
 
 ## Idempotency and file safety
 
-5. **`.part` + atomic rename, in the target directory.** Every file — video, NFO, artwork — is written to
-   `<final>.part`, fsynced, renamed, then the directory is fsynced. A crash leaves a `.part`, never a truncated
-   video. Cross-filesystem moves are safe because the `.part` always sits next to its final path.
+5. **Temp file + atomic rename, in the target directory.** Every file — video, NFO, artwork — is written to a
+   unique `.vibarr-<random>.part` beside its final path, fsynced, renamed, then the directory is fsynced. A crash
+   leaves a temp file, never a truncated video. Cross-filesystem moves are safe because the temp always sits next
+   to its final path.
 
-6. **"Partial files cleaned on start" means two different things, deliberately.** Orphaned `*.part` files in the
-   music and music-video trees are removed; an in-flight `.part` **inside** `.staging` is kept, because that is
-   what makes a mid-queue restart resume instead of re-download. Staging entries older than seven days are swept.
-   Without the split, the two requirements would contradict each other.
+6. **"Partial files cleaned on start" means two different things, deliberately.** Orphaned `.vibarr-*.part`
+   temps older than one hour in the music and music-video trees are removed (a younger one may belong to a
+   placement still running in another process); other `*.part` names are left alone. An in-flight `.part`
+   **inside** `.staging` is kept, because that is what makes a mid-queue restart resume instead of re-download.
+   Staging entries older than seven days are swept. Without the split, the two requirements would contradict
+   each other.
 
 7. **Deletion is opt-in and confined to files Vibarr created.** Only two categories may ever be removed: files
-   inside the music-video tree (which Vibarr owns), and `.part` files anywhere (an artifact of this tool by
-   construction). A placed video inside an album directory is only deleted as part of a relink you asked for.
-   Every removal — including a refusal — is logged with its inputs.
+   inside the music-video tree (which Vibarr owns), and temps carrying Vibarr's marked name
+   (`.vibarr-<8 characters>.part`) anywhere. A placed video inside an album directory is only deleted as part of
+   a relink you asked for. Every removal — including a refusal — is logged with its inputs.
 
 8. **Every naming or placement decision writes an audit row** with the inputs that produced it: mode, video id,
    track id, the exact track prefix reused, song title, content type, token, final path, `job_id`. "Why is this
@@ -293,8 +296,8 @@ were open, what was decided, and what it costs. The three decisions the brief se
     for every file under `VIBARR_MUSICVIDEOS_DIR` (global mode and the stored file in symlink mode), built by
     `naming.global_filename` with no token for every content type — the content type is carried in the NFO
     (`<genre>`, `<originaltitle>`) and the embedded tags only; a share filename never uses `-video` or any Movies
-    local-extra suffix. `sanitise`, the 200-cap (now measured without a token) and placement's
-    overwrite-and-report collision handling are unchanged — `naming.py` still has no version/counter suffix.
+    local-extra suffix. `sanitise`, the 200-cap (now measured without a token) and a placement whose
+    target belongs to another video is refused (entry 61) — `naming.py` still has no version/counter suffix.
     Inline names and symlink names in album folders are byte-for-byte unchanged and keep their token. The
     `file_placed` event's `token` and the dry-run plan's `token` are `""` for share placements (the trailing token
     of the final path/filename). `rename-share` (`vibarr/rename.py`, `python -m vibarr.cli rename-share`) upgrades
@@ -368,15 +371,13 @@ were open, what was decided, and what it costs. The three decisions the brief se
     `download_budget_spent` (fields `completed_last_hour`, `in_flight`, `max_downloads_per_hour`,
     `concurrency`, `poll_interval_s`; throttled to one line per 300 s while it persists). In-flight is the
     DB job row, not the executor future: the claim `UPDATE` is autocommit (`db.py` `isolation_level=None`)
-    and startup `requeue_running` (`worker.py:79–85`, `app.py:99`) resets any leftover `running` rows
-    before the pool starts. 19 completed + 2 free slots at limit 20 → 1 claim (findings §1.1–1.6, §1.10–1.11).
-52. **`storage.atomic_write` uses a unique `tempfile.mkstemp(prefix="<target>.", suffix=".part",
-    dir=target.parent)` temp name per write.** Created `O_EXCL` in the target's directory, `fchmod`ed to the
-    requested mode, written, `fsync`ed, `os.replace`d and unlinked on any failure; the name still ends
-    `.part` so `_iter_part_files` (`name.endswith(".part")`) and the deletion rule (`path.name.endswith(
-    ".part")` → `partial`) still match. `nfo._write_if_changed` is unchanged; `storage.atomic_copy` keeps
-    its shared name (its targets are per-episode/per-video, never shared between concurrent videos). Inside
-    `nfo.write_series_sidecars` each show-level file (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`,
+    and `requeue_running` runs only at startup (never from the six-hour tick), resetting any leftover `running`
+    rows before the pool starts. 19 completed + 2 free slots at limit 20 → 1 claim (findings §1.1–1.6, §1.10–1.11).
+52. **`storage.atomic_write` and `storage.atomic_copy` use a unique `tempfile.mkstemp(prefix=".vibarr-",
+    suffix=".part", dir=target.parent)` temp name per write.** Created `O_EXCL` in the target's directory,
+    `fchmod`ed to the requested mode, written, `fsync`ed, `os.replace`d and unlinked on any failure. Cleanup and
+    the deletion rule match only that marked name (`storage.is_vibarr_part`). `nfo._write_if_changed` is
+    unchanged. Inside `nfo.write_series_sidecars` each show-level file (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`,
     `Season 01/Season01.jpg`) is written best-effort and a failure logs `show_sidecar_failed` (`artist_id`,
     `path`, `error_type`, `error`) instead of failing the video job; per-episode NFO/art writes still raise
     (findings §3.1–3.6).
@@ -476,3 +477,27 @@ were open, what was decided, and what it costs. The three decisions the brief se
     placed_checked, placed_updated, placed_missing`. `--probe` ignores `VIBARR_PROBE_TITLES`
     (explicit operator request, the `nfo-refresh`/`VIBARR_WRITE_NFO` precedent) (findings §4.5,
     §5.3, §8.13).
+
+---
+
+## High-finding fixes
+
+61. **A target that belongs to another video is refused, not renamed.** "Belongs" means Vibarr's own rows or
+    `file_placed` events say so; the class is `target_conflict` and the job is not retried. Cost: the second
+    video stays failed until the operator acts, an unrecorded file is still replaced (needed for crash
+    recovery), the reservation is per process, and a stale event can report a conflict after a crash.
+62. **Temp files are marked `.vibarr-*.part` and only those are cleaned, after one hour.** `reset_interrupted`
+    also skips videos whose download job is running. Cost: orphaned `<name>.part` files from older versions stay
+    until removed by hand.
+63. **The six-hour tick never re-queues running jobs.** Recovery happens only at startup. Cost: a job left
+    `running` by a killed CLI process blocks its refresh until the service restarts.
+64. **Every UI POST needs a matching `Origin` (else `Referer`), and `/ui` refuses framing.** `Host` or
+    `X-Forwarded-Host` is accepted; the scheme is not compared; no `Referrer-Policy` is sent. The password
+    default stays empty with a startup warning. Cost: header-less scripts must use `/api/*`, a proxy that
+    rewrites `Host` must send `X-Forwarded-Host`, and DNS rebinding is not covered.
+65. **`artist.enabled` is derived on every Lidarr sync; Plex never changes it.** No migration. Cost: a value set
+    by hand in SQL is overwritten at the next sync.
+66. **Reject and Ignore cancel queued and retry-waiting download jobs, and a claimed job re-checks the video.**
+    Retry reuses a waiting job and makes it due now. Cost: a download already running when the video is rejected
+    still completes (cancel it on `/ui/jobs`), and a rejected video whose running attempt then fails shows
+    `failed` until Retry returns it to `rejected`.

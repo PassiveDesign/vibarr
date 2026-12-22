@@ -22,6 +22,7 @@ will fail with a clear error.
 | `/api/*` answers 503 | `VIBARR_API_KEY` is empty | set it — the image ships without one so `/api/health` still answers for the healthcheck |
 | `/api/*` answers 401 | wrong or missing `X-Api-Key` | send the header; `/metrics` needs it too |
 | `/ui/*` answers 401 | `VIBARR_UI_PASSWORD` is set | log in as user `vibarr` |
+| UI buttons answer 403 (log event `ui_origin_refused`) | the request's `Origin`/`Referer` does not match the host Vibarr sees | a reverse proxy must pass the original `Host` (including any non-default port) or set `X-Forwarded-Host` |
 | Permission denied writing `/music` | the dropped uid cannot write the share | set `VIBARR_PUID`/`VIBARR_PGID` to the owner of the share (Unraid: `99:100`) |
 | `no artist source configured` | neither Lidarr nor Plex is configured | set `VIBARR_LIDARR_URL` + `VIBARR_LIDARR_API_KEY` |
 
@@ -57,6 +58,7 @@ will fail with a clear error.
 | Symptom | Error class | Fix |
 |---|---|---|
 | Job dead, message says "bot check" | `bot_check` | set `VIBARR_POT_PROVIDER_URL` to a bgutil provider first, then mount cookies (§2 of operations) or pin `VIBARR_YTDLP_PLAYER_CLIENT` (`auto` already tried the embedded client once), then **Retry** |
+| Job dead, message says "already belongs to video" | `target_conflict` | two videos want the same file name; nothing was overwritten. **Ignore** this one, or remove or relink the other, then **Retry** |
 | Job failed repeatedly | `geo_blocked` | the upload is not available in your region |
 | Job failed | `members_only` | needs a members cookie; otherwise give up on that video |
 | Job failed | `removed` | the video is gone; reject it |
@@ -66,7 +68,7 @@ will fail with a clear error.
 | Downloads slow down while jobs stay queued; log shows `download_budget_spent` | the rolling hourly cap counts completed downloads in the past hour plus download jobs in flight and pauses claiming until the window frees | expected: queued jobs resume automatically; raise `VIBARR_MAX_DOWNLOADS_PER_HOUR` if you want more |
 | Downloads stop during the night | `VIBARR_QUIET_HOURS` window | expected |
 | Second sweep re-downloads something | the placed file is gone or was moved by hand | restore it, or reset the row's `path`; the yt-dlp archive still prevents a re-download when the staging entry is intact |
-| Files appear with `-video.mp4.part` | a crash mid-placement | next start removes orphaned `.part` files |
+| Files named `.vibarr-*.part` appear | a crash mid-placement | a start more than one hour later removes them; `*.part` files left by 0.8.0 or older are not removed automatically — check them and delete by hand |
 | A download failed with `FileNotFoundError` on `tvshow.nfo.part` (v0.7.0) | two concurrent downloads of the same artist shared one `.part` temp name | upgrade to v0.7.1 (every write now uses a unique `*.part` temp); **Retry** the video on `/ui/problems` |
 | Log shows `show_sidecar_failed` | a show-level sidecar (`tvshow.nfo`, `poster.jpg`, `fanart.jpg`, `Season 01/Season01.jpg`) could not be written; the video and episode NFO are already placed | nothing urgent: the next download for that artist or `python -m vibarr.cli nfo-refresh` rewrites it |
 | Event `content_mismatch` for a downloaded video | the placed file's `.info.json` (title, description, tags, live status) classified differently from the pre-download class | Nothing is deleted or moved; the row's `content_class` and `content_class_source` show the sidecar verdict — inspect it on `/ui/videos`; `python -m vibarr.cli classify-content` re-applies the same classification to every placed video |

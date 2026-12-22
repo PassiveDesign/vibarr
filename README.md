@@ -121,7 +121,7 @@ with a message naming every offending variable.
 | Variable | Default | Notes |
 |---|---|---|
 | `VIBARR_API_KEY` | — | **required**; `X-Api-Key` for `/api/*` and `/metrics`. Empty ⇒ those routes answer 503 |
-| `VIBARR_UI_PASSWORD` | `""` | HTTP Basic user `vibarr` on `/ui/*`; empty = open to your LAN |
+| `VIBARR_UI_PASSWORD` | `""` | HTTP Basic user `vibarr` on `/ui/*`; empty = open to your LAN (logs a startup warning) |
 | `VIBARR_LIDARR_URL` | `""` | e.g. `http://lidarr.example.test:8686/api/v1` |
 | `VIBARR_LIDARR_API_KEY` | `""` | Lidarr → Settings → General |
 | `VIBARR_PLEX_URL` | `""` | e.g. `http://plex.example.test:32400` |

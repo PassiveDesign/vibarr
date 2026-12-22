@@ -145,7 +145,7 @@ df -h /mnt/user/Media/MusicVideos       # or whatever your music-video share is
 
 Cleanup rules Vibarr applies at every start and sweep:
 
-- orphaned `*.part` files in the music and music-video trees are removed (they are ours by construction);
+- only Vibarr's own orphaned `.vibarr-*.part` files older than one hour are removed from the music and music-video trees;
 - `.staging/<video_id>/` entries older than 7 days are removed;
 - nothing else is ever deleted. A file Vibarr placed is only removed when *you* relink it.
 
@@ -179,7 +179,7 @@ vibarr_artists_total
 vibarr_videos_total{status="discovered|queued|downloading|downloaded|unlinked|failed|skipped|rejected|ignored"}
 vibarr_candidates_total{status="pending|auto|approved|rejected"}
 vibarr_downloads_total
-vibarr_download_failures_total{error_class="bot_check|geo_blocked|members_only|removed|age_gated|no_stream|unknown"}
+vibarr_download_failures_total{error_class="bot_check|geo_blocked|members_only|removed|age_gated|no_stream|target_conflict|unknown"}
 vibarr_queue_depth
 vibarr_plex_refresh_total
 vibarr_plex_refresh_failures_total

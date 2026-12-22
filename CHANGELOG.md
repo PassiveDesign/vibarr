@@ -3,6 +3,26 @@
 All notable changes to Vibarr. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A second video can no longer overwrite the first.** A download whose target name already belongs
+  to another video is refused with the new error class `target_conflict`; it is not retried and shows
+  on `/ui/problems`. Relink and symlink placement never replace another video's file or a real file.
+  Files overwritten before this fix are not restored.
+- **Cleanup only removes Vibarr's own temp files** (`.vibarr-*.part`, older than one hour). Other
+  programs' `*.part` files are left alone, so orphaned `<name>.part` files left by 0.8.0 or older
+  are no longer removed automatically. A CLI `sweep` also leaves the running service's
+  `downloading` rows alone.
+- **The six-hour refresh no longer re-queues running jobs.**
+- **UI actions require a same-origin browser request.** Cross-origin posts, and posts with neither
+  `Origin` nor `Referer`, answer 403 (scripts should use `/api/*` with the key). `/ui` pages can no
+  longer be embedded in an iframe. An empty UI password now logs a startup warning.
+- **Artists are re-enabled** at the next Lidarr sync once they have track files or are monitored again.
+- **Reject and Ignore stop queued and retrying downloads.** Retry on a video that is waiting to
+  retry makes that job due now.
+
 ## [0.8.0] — 2026-12-20
 
 ### Added
