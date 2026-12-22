@@ -120,18 +120,25 @@ def artists_page(request: Request) -> HTMLResponse:
     )
 
 
-async def form_value(request: Request, key: str) -> str:
-    """Read one urlencoded form field without the ``python-multipart`` dependency."""
+async def form_fields(request: Request) -> dict[str, str]:
+    """The urlencoded form body, first value per field, without ``python-multipart``.
+
+    A dependency, so the handlers stay plain ``def`` and run in the threadpool: a yt-dlp probe,
+    a file move or a busy database must not stall the event loop.
+    """
     body = (await request.body()).decode("utf-8", "replace")
     values = parse_qs(body, keep_blank_values=True)
-    return values.get(key, [""])[0].strip()
+    return {key: items[0].strip() for key, items in values.items()}
+
+
+FormFields = Annotated[dict[str, str], Depends(form_fields)]
 
 
 @router.post("/artists/{artist_id}/channels", dependencies=[Depends(require_ui_auth)])
-async def add_channel_form(request: Request, artist_id: int) -> RedirectResponse:
+def add_channel_form(request: Request, artist_id: int, form: FormFields) -> RedirectResponse:
     """Handle the override/verify form (urlencoded; no multipart dependency needed)."""
-    channel = await form_value(request, "channel")
-    role = await form_value(request, "role") or "official"
+    channel = form.get("channel", "")
+    role = form.get("role") or "official"
     conn = get_db(request)
     _artist_row(conn, artist_id)
     resolved = _resolve_form_channel(request, channel)
@@ -288,11 +295,11 @@ def problems_page(
 
 
 @router.post("/problems/{video_id}/retry", dependencies=[Depends(require_ui_auth)])
-async def problems_retry_form(request: Request, video_id: str) -> RedirectResponse:
+def problems_retry_form(request: Request, video_id: str, form: FormFields) -> RedirectResponse:
     """Retry one failed/ignored video from the Problems page."""
-    view = await form_value(request, "view")
-    artist_id = await form_value(request, "artist_id")
-    error_class = await form_value(request, "error_class")
+    view = form.get("view", "")
+    artist_id = form.get("artist_id", "")
+    error_class = form.get("error_class", "")
     routes_videos.retry_video(
         get_db(request), video_id, settings=get_settings(request), actor="user"
     )
@@ -302,11 +309,11 @@ async def problems_retry_form(request: Request, video_id: str) -> RedirectRespon
 
 
 @router.post("/problems/{video_id}/ignore", dependencies=[Depends(require_ui_auth)])
-async def problems_ignore_form(request: Request, video_id: str) -> RedirectResponse:
+def problems_ignore_form(request: Request, video_id: str, form: FormFields) -> RedirectResponse:
     """Ignore one video from the Problems page."""
-    view = await form_value(request, "view")
-    artist_id = await form_value(request, "artist_id")
-    error_class = await form_value(request, "error_class")
+    view = form.get("view", "")
+    artist_id = form.get("artist_id", "")
+    error_class = form.get("error_class", "")
     routes_videos.ignore_video(get_db(request), video_id, actor="user")
     return RedirectResponse(
         url=_problems_url(view, artist_id, error_class), status_code=status.HTTP_303_SEE_OTHER
@@ -314,11 +321,11 @@ async def problems_ignore_form(request: Request, video_id: str) -> RedirectRespo
 
 
 @router.post("/problems/{video_id}/unignore", dependencies=[Depends(require_ui_auth)])
-async def problems_unignore_form(request: Request, video_id: str) -> RedirectResponse:
+def problems_unignore_form(request: Request, video_id: str, form: FormFields) -> RedirectResponse:
     """Return one ignored video to the library."""
-    view = await form_value(request, "view")
-    artist_id = await form_value(request, "artist_id")
-    error_class = await form_value(request, "error_class")
+    view = form.get("view", "")
+    artist_id = form.get("artist_id", "")
+    error_class = form.get("error_class", "")
     routes_videos.unignore_video(get_db(request), video_id, actor="user")
     return RedirectResponse(
         url=_problems_url(view, artist_id, error_class), status_code=status.HTTP_303_SEE_OTHER
@@ -397,9 +404,9 @@ def videos_page(request: Request) -> HTMLResponse:
 
 
 @router.post("/videos/{video_id}/relink", dependencies=[Depends(require_ui_auth)])
-async def relink_video_form(request: Request, video_id: str) -> RedirectResponse:
+def relink_video_form(request: Request, video_id: str, form: FormFields) -> RedirectResponse:
     """Handle the link-to-track form (urlencoded; no multipart dependency needed)."""
-    raw_track_id = await form_value(request, "track_ref_id")
+    raw_track_id = form.get("track_ref_id", "")
     if not raw_track_id.isdigit():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="track_ref_id required"
@@ -484,9 +491,9 @@ def cancel_job_form(request: Request, job_id: int) -> RedirectResponse:
 
 
 @router.post("/jobs/sweep", dependencies=[Depends(require_ui_auth)])
-async def sweep_jobs_form(request: Request) -> RedirectResponse:
+def sweep_jobs_form(request: Request, form: FormFields) -> RedirectResponse:
     """Check now: enqueue one artist's approved videos (or every artist's)."""
-    raw_artist = await form_value(request, "artist_id")
+    raw_artist = form.get("artist_id", "")
     conn = get_db(request)
     artist_ids = [int(raw_artist)] if raw_artist.isdigit() else None
     videos = download.downloadable_videos(conn, artist_ids=artist_ids)

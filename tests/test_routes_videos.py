@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from vibarr import db, worker
+from vibarr import channels, db, worker
 from vibarr.api import routes_videos
 from vibarr.api.app import create_app
 from vibarr.config import Settings, load_settings
+from vibarr.ui import routes as ui_routes
 
 API_KEY = "test-api-key"
 NOW = "2026-12-10T00:00:00Z"
@@ -759,3 +763,40 @@ def test_a_failing_action_changes_nothing(
     with pytest.raises(RuntimeError, match="event write failed"):
         client.post(f"/api/videos/aaaaaaaaaa1/{action}", headers=auth(), json=body)
     assert snapshot() == before
+
+
+def test_no_ui_handler_runs_on_the_event_loop() -> None:
+    on_loop = [
+        route.path
+        for route in ui_routes.router.routes
+        if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
+    ]
+    assert on_loop == []
+
+
+def test_channel_form_probes_off_the_event_loop(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    channel_id = "UC" + "a" * 22
+    on_loop: list[bool] = []
+
+    class Probe:
+        def resolve(self, url: str) -> channels.ProbeResolution:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+            return channels.ProbeResolution(channel_id=channel_id, completed=True)
+
+    monkeypatch.setattr(channels, "build_probe", lambda settings: Probe())
+    response = client.post(
+        "/ui/artists/1/channels",
+        data={"channel": "https://www.youtube.com/@artistone", "role": "vevo"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert on_loop == [False]
+    listed = client.get("/api/artists/1/channels", headers=auth()).json()["channels"]
+    assert [(row["channel_id"], row["role"]) for row in listed] == [(channel_id, "vevo")]
