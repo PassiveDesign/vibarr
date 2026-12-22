@@ -196,6 +196,19 @@ def _sweep(settings: Settings, artist_ids: Sequence[int], limit: int | None) -> 
     return run_cli_job(settings, "download", body)
 
 
+def _resume(settings: Settings) -> int:
+    """Clear the pause flag (set by the operator or by a bot check); no job row."""
+    settings.config_dir.mkdir(parents=True, exist_ok=True)
+    db.migrate(settings.db_path)
+    conn = db.connect(settings.db_path)
+    try:
+        download.resume_queue(conn, actor="cli")
+    finally:
+        conn.close()
+    print(json.dumps({"paused": False}))
+    return 0
+
+
 def _upgrade_ytdlp(settings: Settings, version: str | None) -> int:
     """Install (or upgrade) yt-dlp under ``<config>/tools`` — never into the image."""
     target = settings.config_dir / "tools"
@@ -362,6 +375,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="restrict the sweep to this artist id (repeatable)",
     )
     sweep.add_argument("--limit", type=int, default=None, help="download at most N videos")
+    subcommands.add_parser("resume", help="resume a paused download queue")
     upgrade = subcommands.add_parser(
         "upgrade-ytdlp", help="install a newer yt-dlp under /config (M3)"
     )
@@ -433,6 +447,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "sweep":
         return _sweep(settings, tuple(args.artist_id or ()), args.limit)
+
+    if command == "resume":
+        return _resume(settings)
 
     if command == "upgrade-ytdlp":
         return _upgrade_ytdlp(settings, args.ytdlp_version)

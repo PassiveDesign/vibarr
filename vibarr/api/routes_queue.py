@@ -209,8 +209,7 @@ def list_queue(
 def pause_queue(request: Request) -> dict[str, object]:
     """Stop the workers from taking new jobs; in-flight downloads continue."""
     conn = get_db(request)
-    download.set_paused(conn, True)
-    _event(conn, "queue_paused", None, {"actor": "user"})
+    download.pause_queue(conn, actor="user")
     conn.commit()
     return {"paused": True}
 
@@ -219,8 +218,7 @@ def pause_queue(request: Request) -> dict[str, object]:
 def resume_queue(request: Request) -> dict[str, object]:
     """Clear the pause flag so the workers take jobs again."""
     conn = get_db(request)
-    download.set_paused(conn, False)
-    _event(conn, "queue_resumed", None, {"actor": "user"})
+    download.resume_queue(conn, actor="user")
     conn.commit()
     return {"paused": False}
 

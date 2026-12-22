@@ -251,3 +251,25 @@ def test_http_notifier_raises_when_the_endpoint_is_unreachable(
     notifier = notify.HttpNotifier(client=client)
     with pytest.raises(notify.NotifyError):
         notifier.post(NOTIFY_URL, body="x", headers={})
+
+
+def test_bot_check_pause_notice_is_sent_once_per_pause(
+    notify_settings: Settings, conn: sqlite3.Connection
+) -> None:
+    recording = RecordingNotifier()
+    start = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    notify.queue_paused_by_bot_check(notify_settings, conn, notifier=recording, clock=lambda: start)
+    [(_, body, headers)] = recording.posts
+    assert headers["Title"] == notify.TITLES["bot_check_detected"]
+    assert "paused" in body
+
+    notify.after_sweep(
+        notify_settings,
+        conn,
+        notify.SweepFacts(failed={"bot_check": 1}, failed_artists={}),
+        notifier=recording,
+        clock=lambda: start + timedelta(minutes=10),
+    )
+    assert [sent["Title"] for _, _, sent in recording.posts[1:]] == [
+        notify.TITLES["batch_finished"]
+    ]

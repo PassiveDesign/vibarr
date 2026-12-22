@@ -387,3 +387,20 @@ def test_retry_removes_the_archive_entry_and_refetches(client: TestClient, via: 
         assert row["status"] == "downloaded"
     finally:
         conn.close()
+
+
+def test_jobs_page_shows_why_the_queue_is_paused(client: TestClient) -> None:
+    conn = db_conn(client)
+    try:
+        download.pause_queue(conn, actor="system", reason="bot_check")
+        conn.commit()
+    finally:
+        conn.close()
+    assert "(bot_check)" in client.get("/ui/jobs").text
+
+    origin = {"Origin": "http://testserver"}
+    assert client.post("/ui/jobs/resume", headers=origin).status_code == 200
+    page = client.post("/ui/jobs/pause", headers=origin)
+    assert page.status_code == 200
+    assert '<span class="warn">paused</span>' in page.text
+    assert "(bot_check)" not in page.text

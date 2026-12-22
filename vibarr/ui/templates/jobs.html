@@ -7,6 +7,7 @@
   <p>
     state:
     {% if paused %}<span class="warn">paused</span>{% else %}<span class="ok">running</span>{% endif %}
+    {% if pause_reason %}<span class="warn">({{ pause_reason }})</span> fix access, resume, then retry the failed video{% endif %}
     · concurrency {{ concurrency }}
     · downloads in the last hour {{ downloaded_last_hour }}/{{ max_per_hour }}
     · nightly sweep <code>{{ sweep_cron }}</code>

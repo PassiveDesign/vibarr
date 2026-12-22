@@ -564,6 +564,57 @@ def set_paused(conn: sqlite3.Connection, value: bool) -> None:
     )
 
 
+def pause_queue(
+    conn: sqlite3.Connection, *, actor: str, reason: str | None = None, job_id: int | None = None
+) -> bool:
+    """Pause the queue and record who did it and why; False when it was already paused.
+
+    One conditional upsert decides, so concurrent bot checks record a single pause.
+    """
+    cursor = conn.execute(
+        "INSERT INTO setting (key, value_json, updated_at) VALUES ('paused', 'true', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, "
+        "updated_at = excluded.updated_at WHERE setting.value_json <> 'true'",
+        (now_iso(),),
+    )
+    if cursor.rowcount <= 0:
+        return False
+    storage.record_event(
+        conn,
+        kind="queue_paused",
+        artist_id=None,
+        video_id=None,
+        payload={"job_id": job_id, "actor": actor, "reason": reason},
+    )
+    return True
+
+
+def resume_queue(conn: sqlite3.Connection, *, actor: str) -> None:
+    """Clear the pause flag and record who did it."""
+    set_paused(conn, False)
+    storage.record_event(
+        conn,
+        kind="queue_resumed",
+        artist_id=None,
+        video_id=None,
+        payload={"job_id": None, "actor": actor},
+    )
+
+
+def pause_reason(conn: sqlite3.Connection) -> str | None:
+    """Why the queue is paused (``bot_check``), or ``None`` for a manual pause or no pause."""
+    if not paused(conn):
+        return None
+    row = conn.execute(
+        "SELECT payload_json FROM event WHERE kind = 'queue_paused' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    payload = cast("dict[str, object]", json.loads(str(row["payload_json"])))
+    reason = payload.get("reason")
+    return reason if isinstance(reason, str) else None
+
+
 def within_quiet_hours(settings: Settings, moment: datetime | None = None) -> bool:
     """True when ``moment`` (default: now) falls inside ``VIBARR_QUIET_HOURS``."""
     raw = settings.quiet_hours.strip()
@@ -1853,6 +1904,11 @@ def _run_claimed_job(
                 )
             except DownloadError as exc:
                 record_failure(conn, video_id, exc.error_class, str(exc))
+                # Pause before the job row is released: until then the pool still counts
+                # this slot as in flight, so it cannot claim a replacement.
+                auto_paused = exc.error_class == "bot_check" and pause_queue(
+                    conn, actor="system", reason="bot_check", job_id=job_id
+                )
                 if exc.retryable:
                     worker.fail_job(conn, job_id, f"{exc.error_class or 'error'}: {exc}")
                 else:
@@ -1866,6 +1922,18 @@ def _run_claimed_job(
                         "retryable": exc.retryable,
                     },
                 )
+                if auto_paused:
+                    from vibarr import notify
+
+                    logger.warning(
+                        "queue paused after a bot check",
+                        extra={
+                            "event": "queue_paused",
+                            "video_id": video_id,
+                            "reason": "bot_check",
+                        },
+                    )
+                    notify.queue_paused_by_bot_check(settings, conn)
                 return DownloadOutcome(
                     video_id=video_id,
                     outcome="failed",
@@ -2119,6 +2187,9 @@ class DownloadPool(threading.Thread):
                 limit = min(budget.allowed, self._settings.concurrency - self._pending())
                 if limit <= 0:
                     self._stop_event.wait(self._poll_interval_s)
+                    continue
+                # A job may have paused the queue since the top of the loop.
+                if paused(conn):
                     continue
                 self._budget_wait_logged_at = None
                 try:

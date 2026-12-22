@@ -11,7 +11,7 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from xml.etree import ElementTree
@@ -27,7 +27,7 @@ from m3_fixtures import (
     stub_control,
 )
 
-from vibarr import cli, download, faststart, nfo, reclassify, series, storage, worker
+from vibarr import cli, download, faststart, nfo, notify, reclassify, series, storage, worker
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
@@ -2297,3 +2297,102 @@ def test_remove_from_archive_drops_only_that_entry(tmp_path: Path) -> None:
     assert download.remove_from_archive(archive, "") is False
     assert archive.read_bytes() == expected
     assert download.remove_from_archive(tmp_path / "missing.txt", "aaaaaaaaaa1") is False
+
+
+def _seed_bot_checked(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> sqlite3.Connection:
+    """``count`` approved videos that all answer with a bot check."""
+    conn = connect(settings)
+    video_ids = [f"aaaaaaaaa{index:02d}" for index in range(count)]
+    for index, video_id in enumerate(video_ids):
+        seed_library(
+            conn,
+            settings,
+            video_id=video_id,
+            song_title=f"Song {index:02d}",
+            track_filename=f"Artist One - Album One - {index:02d} - Song {index:02d}.flac",
+        )
+    stub_control(tmp_path, monkeypatch, dict.fromkeys(video_ids, "bot_check"))
+    return conn
+
+
+def _job_states(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute("SELECT state FROM job WHERE type = 'download'")
+    return sorted(str(row["state"]) for row in rows)
+
+
+def test_first_bot_check_pauses_the_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = m3_settings(tmp_path, VIBARR_CONCURRENCY="1")
+    conn = _seed_bot_checked(settings, tmp_path, monkeypatch, 4)
+
+    report = download.sweep(settings, conn)
+    assert report.failed == {"bot_check": 1}
+    assert report.paused is True
+    assert report.queued == 3
+    assert _job_states(conn) == ["dead", "queued", "queued", "queued"]
+    assert download.pause_reason(conn) == "bot_check"
+    [paused_event] = events(conn, "queue_paused")
+    assert payload(paused_event)["actor"] == "system"
+
+    download.resume_queue(conn, actor="user")
+    again = download.sweep(settings, conn)
+    assert again.failed == {"bot_check": 1}
+    assert again.paused is True
+    assert again.queued == 2
+    conn.close()
+
+
+def test_first_bot_check_pauses_the_pool_and_notifies_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = m3_settings(
+        tmp_path,
+        VIBARR_CONCURRENCY="2",
+        VIBARR_NOTIFY_URL="http://notify.example.test/vibarr-topic",
+    )
+    conn = _seed_bot_checked(settings, tmp_path, monkeypatch, 8)
+    download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    posts: list[dict[str, str]] = []
+
+    def record(
+        self: notify.HttpNotifier, url: str, *, body: str, headers: Mapping[str, str]
+    ) -> int:
+        posts.append(dict(headers))
+        return 200
+
+    monkeypatch.setattr(notify.HttpNotifier, "post", record)
+    pool = download.DownloadPool(settings, poll_interval_s=0.05)
+    pool.start()
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            states = _job_states(conn)
+            if "running" not in states and (download.paused(conn) or "queued" not in states):
+                break
+            time.sleep(0.05)
+    finally:
+        pool.stop()
+
+    states = _job_states(conn)
+    dead = states.count("dead")
+    assert dead in {1, 2}
+    assert states.count("queued") == 8 - dead
+    assert download.paused(conn)
+    assert [headers["Title"] for headers in posts] == [notify.TITLES["bot_check_detected"]]
+    conn.close()
+
+
+def test_cli_resume_clears_the_pause(
+    library: tuple[Settings, sqlite3.Connection], capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings, conn = library
+    assert download.pause_queue(conn, actor="system", reason="bot_check") is True
+
+    assert cli._resume(settings) == 0
+
+    assert json.loads(capsys.readouterr().out) == {"paused": False}
+    assert download.paused(conn) is False
+    assert download.pause_reason(conn) is None
+    [resumed] = events(conn, "queue_resumed")
+    assert payload(resumed)["actor"] == "cli"

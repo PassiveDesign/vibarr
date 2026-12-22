@@ -301,6 +301,29 @@ def after_sweep(
     return tuple(results)
 
 
+def queue_paused_by_bot_check(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    notifier: Notifier | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> NotifyResult:
+    """Tell the operator that a bot check paused the queue.
+
+    Not debounced, because the queue pauses only once until someone resumes it.  It starts
+    the bot-check window, so a CLI sweep does not repeat it in :func:`after_sweep`.
+    """
+    result = send(
+        settings,
+        "bot_check_detected",
+        "YouTube asked for a bot check, so the download queue is paused. Fix access "
+        "(cookies or a PO token provider), resume the queue, then retry the failed video",
+        notifier=notifier,
+    )
+    _remember(conn, "notify.bot_check", _stamp(_now(clock)))
+    return result
+
+
 def _disk_notification(
     settings: Settings,
     conn: sqlite3.Connection,

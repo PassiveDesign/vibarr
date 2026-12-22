@@ -441,6 +441,7 @@ def jobs_page(request: Request) -> HTMLResponse:
                 for row in artists
             ],
             "paused": download.paused(conn),
+            "pause_reason": download.pause_reason(conn),
             "quiet_hours": settings.quiet_hours,
             "concurrency": settings.concurrency,
             "sweep_cron": settings.sweep_cron,
@@ -454,7 +455,7 @@ def jobs_page(request: Request) -> HTMLResponse:
 def pause_jobs_form(request: Request) -> RedirectResponse:
     """Pause the queue (in-flight downloads continue)."""
     conn = get_db(request)
-    download.set_paused(conn, True)
+    download.pause_queue(conn, actor="user")
     conn.commit()
     return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -463,7 +464,7 @@ def pause_jobs_form(request: Request) -> RedirectResponse:
 def resume_jobs_form(request: Request) -> RedirectResponse:
     """Resume the queue."""
     conn = get_db(request)
-    download.set_paused(conn, False)
+    download.resume_queue(conn, actor="user")
     conn.commit()
     return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
 
