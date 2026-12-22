@@ -13,6 +13,7 @@ services:
       # Optional read-only cookie jar; yt-dlp writes to a copy under /config.
       # - /your/cookies:/cookies:ro
     read_only: true
+    security_opt: ["no-new-privileges:true"]
     tmpfs:
       - /tmp
     restart: unless-stopped

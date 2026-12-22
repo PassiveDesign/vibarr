@@ -138,7 +138,7 @@
           Description="Concurrent yt-dlp processes, 1–4."
           Type="Variable" Display="advanced" Required="false" Mask="false">2</Config>
 
-  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <ExtraParams>--restart=unless-stopped --security-opt=no-new-privileges:true</ExtraParams>
 
   <Labels>
     <Variable>
