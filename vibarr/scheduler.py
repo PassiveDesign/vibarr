@@ -34,10 +34,13 @@ def refresh_configured(settings: Settings) -> bool:
 
 
 def request_refresh(settings: Settings) -> int | None:
-    """Enqueue one refresh unless one is already pending; returns the new job id."""
+    """Enqueue one refresh unless one is already pending; returns the new job id.
+
+    Running jobs belong to a live worker and are left alone; recovery of jobs a dead process
+    left ``running`` happens only at startup.
+    """
     conn: sqlite3.Connection = db.connect(settings.db_path)
     try:
-        worker.requeue_running(conn)
         job_id = worker.enqueue_if_absent(conn, "sync_artists")
     finally:
         conn.close()
