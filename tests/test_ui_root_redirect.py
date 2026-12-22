@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urlparse
 
+import pytest
 from fastapi.testclient import TestClient
 from m3_fixtures import connect, m3_settings, seed_library
 
@@ -51,15 +52,16 @@ def test_redirect_is_unauthenticated_and_the_target_challenges(tmp_path: Path) -
         assert allowed.status_code == 200
 
 
-def test_docs_and_api_routes_are_untouched(tmp_path: Path) -> None:
+def test_docs_are_off_and_api_routes_are_untouched(tmp_path: Path) -> None:
     with _client(tmp_path) as client:
-        assert client.get("/docs").status_code == 200
-        schema = client.get("/openapi.json")
-        assert schema.status_code == 200
-        paths = schema.json()["paths"]
-        assert "/" not in paths
-        assert "/ui" not in paths
-        assert "/api/health" in paths
+        assert client.get("/docs").status_code == 404
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/queue").status_code == 401
         assert client.get("/metrics").status_code == 401
+
+
+@pytest.mark.parametrize("password", ["", "secret"], ids=["no-password", "ui-password"])
+def test_interactive_docs_and_schema_are_not_served(tmp_path: Path, password: str) -> None:
+    with _client(tmp_path, VIBARR_UI_PASSWORD=password) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code == 404, path

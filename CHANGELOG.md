@@ -32,6 +32,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   resumed on `/ui/jobs`, with `POST /api/queue/resume` or with the new `vibarr resume` command.
 - **The notification URL is no longer logged.** `httpx` request lines no longer appear for any
   service.
+- **`/docs`, `/redoc` and `/openapi.json` are turned off** and answer 404. They were served without
+  authentication, even with a UI password set.
 
 ## [0.8.0] — 2026-12-20
 

@@ -152,6 +152,9 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
         version=__version__,
         lifespan=lifespan,
         dependencies=[Depends(deps.request_db)],
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
     app.add_middleware(BaseHTTPMiddleware, dispatch=_deny_framing)
     app.include_router(metrics.router)
