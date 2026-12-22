@@ -236,7 +236,7 @@ class DownloadOutcome:
     """What one download job produced."""
 
     video_id: str
-    outcome: Literal["new", "changed", "already", "archived", "failed"]
+    outcome: Literal["new", "changed", "already", "archived", "failed", "cancelled"]
     path: Path | None = None
     error_class: FailureClass | None = None
     size_bytes: int | None = None
@@ -1616,10 +1616,10 @@ def record_failure(
 
 
 def pending_download_job(conn: sqlite3.Connection, video_id: str) -> int | None:
-    """The id of a queued/running download job for this video, if one exists."""
+    """The id of this video's queued, running or retry-waiting download job, if one exists."""
     row = conn.execute(
-        "SELECT id FROM job WHERE type = 'download' AND state IN ('queued', 'running') "
-        "AND payload_json LIKE ? LIMIT 1",
+        "SELECT id FROM job WHERE type = 'download' AND (state IN ('queued', 'running') "
+        "OR (state = 'failed' AND attempts < max_attempts)) AND payload_json LIKE ? LIMIT 1",
         (f'%"video_id": "{video_id}"%',),
     ).fetchone()
     return int(row["id"]) if row is not None else None
@@ -1659,7 +1659,7 @@ def download_job_priority(content_class: str | None) -> int:
 def enqueue_download_jobs(
     conn: sqlite3.Connection, videos: Sequence[VideoRecord], *, priority: int = 0
 ) -> list[int]:
-    """Enqueue one ``download`` job per video, skipping ids already queued or running.
+    """Enqueue one ``download`` job per video, skipping ids that already have a pending job.
 
     ``priority`` is the base for every job; an ``official_music_video`` row is promoted to
     at least :data:`OFFICIAL_VIDEO_PRIORITY` (10) whatever the base.
@@ -1704,6 +1704,50 @@ def cancel_queued_download_jobs(
     return cancelled
 
 
+def cancel_refused_download_jobs(conn: sqlite3.Connection, video_id: str, *, error: str) -> int:
+    """Cancel the ``queued`` and ``failed`` (retrying) download jobs of a refused video."""
+    cursor = conn.execute(
+        "UPDATE job SET state = 'cancelled', error = ?, next_attempt_at = NULL, updated_at = ? "
+        "WHERE type = 'download' AND state IN ('queued', 'failed') AND payload_json LIKE ?",
+        (error, now_iso(), f'%"video_id": "{video_id}"%'),
+    )
+    return cursor.rowcount
+
+
+def _cancel_if_refused(conn: sqlite3.Connection, job_id: int, video_id: str) -> bool:
+    """Cancel a claimed job whose video was rejected or ignored; True when it was."""
+    row = conn.execute(
+        "SELECT status, decision FROM video WHERE video_id = ?", (video_id,)
+    ).fetchone()
+    if row is None:
+        return False
+    rejected = row["decision"] == "rejected" or row["status"] == "rejected"
+    if not rejected and row["status"] != "ignored":
+        return False
+    reason = "rejected" if rejected else "ignored"
+    now = now_iso()
+    conn.execute(
+        "UPDATE job SET state = 'cancelled', error = ?, next_attempt_at = NULL, updated_at = ? "
+        "WHERE id = ?",
+        (f"video is {reason}", now, job_id),
+    )
+    if rejected:
+        conn.execute(
+            "UPDATE video SET status = 'rejected', updated_at = ? WHERE video_id = ? "
+            "AND status IN ('discovered', 'queued', 'failed', 'downloading')",
+            (now, video_id),
+        )
+    storage.record_event(
+        conn,
+        kind="job_cancelled",
+        artist_id=None,
+        video_id=video_id,
+        payload={"job_id": job_id, "actor": "system", "reason": reason},
+    )
+    conn.commit()
+    return True
+
+
 def _claimed_download_jobs(conn: sqlite3.Connection, limit: int) -> list[tuple[int, str]]:
     """Claim up to ``limit`` queued download jobs (atomic per row) and return their ids."""
     claimed: list[tuple[int, str]] = []
@@ -1730,6 +1774,8 @@ def _claimed_download_jobs(conn: sqlite3.Connection, limit: int) -> list[tuple[i
         if not isinstance(video_id, str):
             worker.fail_job(conn, int(row["id"]), "download job without a video_id")
             continue
+        if _cancel_if_refused(conn, int(row["id"]), video_id):
+            continue
         conn.commit()
         claimed.append((int(row["id"]), video_id))
     return claimed
@@ -1748,11 +1794,15 @@ def _run_claimed_job(
     conn = db.connect(settings.db_path)
     try:
         with job_context(str(job_id)):
-            conn.execute(
-                "UPDATE video SET status = 'downloading', updated_at = ? WHERE video_id = ?",
+            started = conn.execute(
+                "UPDATE video SET status = 'downloading', updated_at = ? WHERE video_id = ? "
+                "AND status NOT IN ('rejected', 'ignored') "
+                "AND COALESCE(decision, '') <> 'rejected'",
                 (now_iso(), video_id),
             )
             conn.commit()
+            if started.rowcount == 0 and _cancel_if_refused(conn, job_id, video_id):
+                return DownloadOutcome(video_id=video_id, outcome="cancelled")
             try:
                 outcome = download_video(
                     settings,

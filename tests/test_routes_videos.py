@@ -625,3 +625,72 @@ def test_video_payload_exposes_content_class(client: TestClient) -> None:
     assert client.get("/api/videos/aaaaaaaaaa1", headers=auth()).json()["content_class"] is None
     single = client.get("/api/videos/aaaaaaaaaa2", headers=auth()).json()
     assert single["content_class"] == "official_lyric"
+
+
+def _download_job(client: TestClient, state: str) -> int:
+    """One download job for the first video; ``failed`` means waiting to retry."""
+    conn = _conn(client)
+    try:
+        job_id = worker.enqueue(conn, "download", {"video_id": "aaaaaaaaaa1"})
+        if state == "failed":
+            conn.execute(
+                "UPDATE job SET state = 'failed', attempts = 1, max_attempts = 3, "
+                "next_attempt_at = '2099-01-01T00:00:00Z' WHERE id = ?",
+                (job_id,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return job_id
+
+
+def _job_rows(client: TestClient) -> list[sqlite3.Row]:
+    conn = _conn(client)
+    try:
+        return conn.execute("SELECT * FROM job WHERE type = 'download' ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("state", ["queued", "failed"])
+def test_reject_cancels_a_pending_download_job(client: TestClient, state: str) -> None:
+    job_id = _download_job(client, state)
+    response = client.post("/api/videos/aaaaaaaaaa1/reject", headers=auth())
+    assert response.status_code == 200
+    assert response.json()["status"] == "rejected"
+    [job] = _job_rows(client)
+    assert (job["id"], job["state"], job["error"]) == (job_id, "cancelled", "rejected by operator")
+    conn = _conn(client)
+    try:
+        event = conn.execute(
+            "SELECT payload_json FROM event WHERE kind = 'video_rejected'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert json.loads(str(event["payload_json"]))["cancelled_jobs"] == 1
+
+
+def test_ignore_cancels_a_job_waiting_to_retry(client: TestClient) -> None:
+    _download_job(client, "failed")
+    response = client.post("/api/videos/aaaaaaaaaa1/ignore", headers=auth())
+    assert response.status_code == 200
+    [job] = _job_rows(client)
+    assert job["state"] == "cancelled"
+    assert job["next_attempt_at"] is None
+
+
+def test_retry_reuses_a_job_waiting_to_retry(client: TestClient) -> None:
+    job_id = _download_job(client, "failed")
+    conn = _conn(client)
+    try:
+        conn.execute("UPDATE video SET status = 'failed' WHERE video_id = 'aaaaaaaaaa1'")
+        conn.commit()
+    finally:
+        conn.close()
+    response = client.post("/api/videos/aaaaaaaaaa1/retry", headers=auth())
+    assert response.status_code == 200
+    assert response.json()["job_id"] == job_id
+    assert response.json()["job_created"] is False
+    [job] = _job_rows(client)
+    assert job["state"] == "queued"
+    assert job["next_attempt_at"] is None

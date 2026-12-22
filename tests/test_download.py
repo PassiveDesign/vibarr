@@ -2187,3 +2187,57 @@ def test_sidecar_classification_reads_description_tags_and_live_status(tmp_path:
 
     missing = reclassify.sidecar_classification(uploaded, write_sidecars("missing"))
     assert missing is None
+
+
+def test_enqueue_skips_a_video_whose_job_is_waiting_to_retry(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    job_id = worker.enqueue(conn, "download", {"video_id": VIDEO_ID})
+    conn.execute(
+        "UPDATE job SET state = 'failed', attempts = 1, max_attempts = 3, "
+        "next_attempt_at = '2099-01-01T00:00:00Z' WHERE id = ?",
+        (job_id,),
+    )
+    conn.commit()
+    videos = [download.load_video(conn, VIDEO_ID)]
+    assert download.enqueue_download_jobs(conn, videos) == []
+    conn.close()
+
+
+@pytest.mark.parametrize("refused", ["rejected", "ignored"])
+def test_claim_cancels_jobs_of_refused_videos(tmp_path: Path, refused: str) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    decision = "rejected" if refused == "rejected" else "approved"
+    seed_library(conn, settings, status=refused, decision=decision)
+    job_id = worker.enqueue(conn, "download", {"video_id": VIDEO_ID})
+    conn.commit()
+    assert download._claimed_download_jobs(conn, 5) == []
+    job = conn.execute("SELECT state FROM job WHERE id = ?", (job_id,)).fetchone()
+    assert job["state"] == "cancelled"
+    row = conn.execute("SELECT status FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row["status"] == refused
+    conn.close()
+
+
+def test_reject_between_claim_and_start_stops_the_download(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings)
+    worker.enqueue(conn, "download", {"video_id": VIDEO_ID})
+    conn.commit()
+    [(job_id, video_id)] = download._claimed_download_jobs(conn, 1)
+    conn.execute(
+        "UPDATE video SET decision = 'rejected', status = 'rejected' WHERE video_id = ?",
+        (VIDEO_ID,),
+    )
+    conn.commit()
+    outcome = download._run_claimed_job(
+        settings, job_id, video_id, adapter=None, ffmpeg_runner=None, imvdb_adapter=None
+    )
+    assert outcome.outcome == "cancelled"
+    row = conn.execute("SELECT status FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row["status"] == "rejected"
+    assert events(conn, "file_placed") == []
+    conn.close()

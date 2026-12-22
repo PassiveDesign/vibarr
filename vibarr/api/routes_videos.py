@@ -148,6 +148,11 @@ def _decide(
         "THEN status ELSE ? END, updated_at = ? WHERE video_id = ?",
         (decision, new_status, now, video_id),
     )
+    cancelled: dict[str, int] = {}
+    if decision == "rejected":
+        cancelled["cancelled_jobs"] = download_engine.cancel_refused_download_jobs(
+            conn, video_id, error="rejected by operator"
+        )
     conn.execute(
         "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
         "WHERE artist_id = ? AND video_id = ?",
@@ -162,6 +167,7 @@ def _decide(
             "actor": actor,
             "previous_status": str(row["status"]),
             "score": int(row["score"]) if row["score"] is not None else None,
+            **cancelled,
         },
     )
     conn.commit()
@@ -319,6 +325,12 @@ def retry_video(
     existing = download_engine.pending_download_job(conn, video_id)
     if existing is not None:
         job_id, job_created = existing, False
+        # A job waiting out its backoff is made due now, so Retry still acts at once.
+        conn.execute(
+            "UPDATE job SET state = 'queued', error = NULL, next_attempt_at = NULL, "
+            "updated_at = ? WHERE id = ? AND state = 'failed'",
+            (_now(), existing),
+        )
     else:
         raw_class = row["content_class"]
         content_class = raw_class if isinstance(raw_class, str) else None
@@ -378,14 +390,12 @@ def ignore_video(
             detail=f"cannot ignore a video with status {current!r}",
         )
     now = _now()
-    cancelled = conn.execute(
-        "UPDATE job SET state = 'cancelled', error = 'ignored by operator', updated_at = ? "
-        "WHERE type = 'download' AND state = 'queued' AND payload_json LIKE ?",
-        (now, f'%"video_id": "{video_id}"%'),
-    ).rowcount
     conn.execute(
         "UPDATE video SET status = 'ignored', ignored_at = ?, updated_at = ? WHERE video_id = ?",
         (now, now, video_id),
+    )
+    cancelled = download_engine.cancel_refused_download_jobs(
+        conn, video_id, error="ignored by operator"
     )
     record_event(
         conn,
