@@ -7,11 +7,12 @@ password leaves the LAN-only UI open, as documented in plan §0.4.
 
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -26,7 +27,54 @@ from vibarr.channels import UC_RE, parse_youtube_target
 from vibarr.config import Settings
 from vibarr.models import ChannelRole
 
-router = APIRouter(prefix="/ui")
+logger = logging.getLogger("vibarr.ui")
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _same_authority(source: str, host: str) -> bool:
+    """True when the ``Origin``/``Referer`` URL names the same host and port as ``host``.
+
+    The scheme is not compared: a TLS-terminating proxy makes it ``https`` in the browser and
+    ``http`` here.  It only supplies the default port.
+    """
+    try:
+        origin = urlsplit(source.strip())
+        target = urlsplit(f"//{host.strip()}")
+        origin_port, target_port = origin.port, target.port
+    except ValueError:
+        return False
+    if origin.scheme not in {"http", "https"} or not origin.hostname:
+        return False
+    default = 443 if origin.scheme == "https" else 80
+    return origin.hostname == target.hostname and (origin_port or default) == (
+        target_port or default
+    )
+
+
+def require_same_origin(request: Request) -> None:
+    """Refuse a state-changing UI request that did not come from Vibarr's own pages.
+
+    ``Origin`` decides when present (``null`` never matches), else ``Referer``; with neither
+    the request is refused.  ``X-Forwarded-Host`` is accepted beside ``Host`` for reverse
+    proxies: a cross-site HTML form cannot set it.
+    """
+    if request.method in _SAFE_METHODS:
+        return
+    source = request.headers.get("origin") or request.headers.get("referer") or ""
+    forwarded = request.headers.get("x-forwarded-host", "").split(",")[0]
+    hosts = [host for host in (request.headers.get("host", ""), forwarded) if host.strip()]
+    if any(_same_authority(source, host) for host in hosts):
+        return
+    logger.warning(
+        "refused a cross-origin UI request",
+        extra={"event": "ui_origin_refused", "path": request.url.path, "hosts": hosts},
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN, detail="cross-origin request refused"
+    )
+
+
+router = APIRouter(prefix="/ui", dependencies=[Depends(require_same_origin)])
 redirect_router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 _basic = HTTPBasic(auto_error=False)

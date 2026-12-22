@@ -256,6 +256,15 @@ def test_startup_warnings_name_the_missing_variables() -> None:
     assert any("VIBARR_LIDARR_API_KEY" in warning for warning in warnings)
 
 
+def test_startup_warnings_mention_an_empty_ui_password() -> None:
+    def mentions(environ: dict[str, str]) -> bool:
+        warnings = startup_warnings(load_settings(environ))
+        return any("VIBARR_UI_PASSWORD" in warning for warning in warnings)
+
+    assert mentions({})
+    assert not mentions({"VIBARR_UI_PASSWORD": "ui-pass"})
+
+
 def test_privilege_drop_is_noop_when_not_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     assert cli.drop_privileges(1000, 1000) is False

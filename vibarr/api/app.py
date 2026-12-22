@@ -14,8 +14,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 from vibarr import __version__, db, download, storage
 from vibarr.api import (
@@ -57,6 +58,14 @@ def _ytdlp_version(settings: Settings) -> str:
     if completed.returncode != 0 or not output:
         return "missing"
     return output.splitlines()[0].strip()
+
+
+async def _deny_framing(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    """A framed UI page would submit same-origin forms, so UI responses refuse framing."""
+    response = await call_next(request)
+    if request.url.path.startswith("/ui"):
+        response.headers["X-Frame-Options"] = "DENY"
+    return response
 
 
 def create_app(settings: Settings | None = None, *, enable_background: bool = False) -> FastAPI:
@@ -138,6 +147,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
             conn.close()
 
     app = FastAPI(title="Vibarr", version=__version__, lifespan=lifespan)
+    app.add_middleware(BaseHTTPMiddleware, dispatch=_deny_framing)
     app.include_router(metrics.router)
     app.include_router(routes_artists.router)
     app.include_router(routes_library.router)

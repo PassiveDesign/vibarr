@@ -554,4 +554,8 @@ def startup_warnings(settings: Settings) -> tuple[str, ...]:
             )
     if settings.imvdb_enabled and not settings.imvdb_key:
         warnings.append("VIBARR_IMVDB_KEY: required when VIBARR_IMVDB_ENABLED is true")
+    if not settings.ui_password:
+        warnings.append(
+            "VIBARR_UI_PASSWORD: empty, so anyone who can reach this port can use the web UI"
+        )
     return tuple(warnings)

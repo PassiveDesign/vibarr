@@ -117,7 +117,7 @@ def client(tmp_path: Path) -> TestClient:
     conn = db.connect(settings.db_path)
     seed(conn)
     conn.close()
-    with TestClient(create_app(settings)) as test_client:
+    with TestClient(create_app(settings), headers={"Origin": "http://testserver"}) as test_client:
         yield test_client
 
 

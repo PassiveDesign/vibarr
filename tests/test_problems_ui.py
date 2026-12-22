@@ -128,7 +128,7 @@ def _client(tmp_path: Path, **overrides: str) -> TestClient:
     conn = db.connect(settings.db_path)
     seed(conn)
     conn.close()
-    return TestClient(create_app(settings))
+    return TestClient(create_app(settings), headers={"Origin": "http://testserver"})
 
 
 @pytest.fixture
