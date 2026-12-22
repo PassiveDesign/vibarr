@@ -8,6 +8,7 @@ sets is accepted by :func:`vibarr.config.load_settings`, and the icon is a real 
 from __future__ import annotations
 
 import struct
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -18,6 +19,10 @@ TEMPLATE = ROOT / "unraid" / "vibarr.xml"
 DOCKERFILE = ROOT / "Dockerfile"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 EJS_VERSION = "0.9.0"
+PYPROJECT = ROOT / "pyproject.toml"
+UV_LOCK = ROOT / "uv.lock"
+UV_INSTALL = "pip install uv==0.14.0"
+PLUGIN_COMMIT = "9b8f5e8d9a1eb936134eb995d6702716b895e1e4"
 
 
 def _template() -> ET.Element:
@@ -169,17 +174,23 @@ def test_third_party_notice_covers_the_po_token_plugin() -> None:
         assert needle in text
 
 
-def test_dockerfile_pins_the_ejs_solver_with_yt_dlp() -> None:
-    text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "yt-dlp==2026.12.06" in text
-    assert f"yt-dlp-ejs=={EJS_VERSION}" in text
-    assert "yt-dlp[" not in text
+def test_image_group_pins_the_ejs_solver_with_yt_dlp() -> None:
+    group = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["dependency-groups"]["image"]
+    assert "yt-dlp==2026.12.06" in group
+    assert f"yt-dlp-ejs=={EJS_VERSION}" in group
+    assert not any(item.startswith("yt-dlp[") for item in group)
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    assert dockerfile.count(UV_INSTALL) == 1
+    assert "COPY pyproject.toml uv.lock " in dockerfile
+    assert "uv sync --locked --no-editable --group image" in dockerfile
 
 
-def test_dockerfile_keeps_the_deno_and_bgutil_pins() -> None:
-    text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "denoland/deno:bin-2.9.8" in text
-    assert "9b8f5e8d9a1eb936134eb995d6702716b895e1e4" in text
+def test_dockerfile_keeps_the_deno_pin_and_the_lock_the_bgutil_commit() -> None:
+    assert "denoland/deno:bin-2.9.8" in DOCKERFILE.read_text(encoding="utf-8")
+    locked = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))["package"]
+    packages = {package["name"]: package for package in locked}
+    assert packages["yt-dlp-ejs"]["version"] == EJS_VERSION
+    assert packages["bgutil-ytdlp-pot-provider"]["source"]["git"].endswith(f"#{PLUGIN_COMMIT}")
 
 
 def test_ci_build_job_guards_the_ejs_solver_and_keeps_existing_checks() -> None:
@@ -190,6 +201,8 @@ def test_ci_build_job_guards_the_ejs_solver_and_keeps_existing_checks() -> None:
     assert f"assert v == '{EJS_VERSION}'" in text
     for needle in ("/api/health", 'test "$uid" = "1000"', "400000000"):
         assert needle in text
+    assert text.count(UV_INSTALL) == 3
+    assert text.count("uv sync --locked --extra dev --python 3.12") == 3
 
 
 def test_third_party_notice_covers_the_ejs_solver() -> None:

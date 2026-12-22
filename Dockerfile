@@ -4,25 +4,30 @@
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS deps
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_NO_CACHE=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=0
 WORKDIR /build
 # git is needed only to fetch the pinned GPL-3.0 yt-dlp plugin from its pinned commit.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
-COPY pyproject.toml README.md LICENSE ./
+# uv exists in this build stage only; the runtime stage copies nothing but /opt/venv.
+RUN pip install uv==0.14.0
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY vibarr ./vibarr
-# Pinned runtime stack, pinned yt-dlp, its pinned EJS challenge-solver scripts, and the pinned
-# bgutil PO-token plugin.  yt-dlp 2026.12.06 solves YouTube's `n` challenge with the external
-# `yt-dlp-ejs` scripts and only accepts the vendored version's bytes (0.9.0: major.minor +
-# SHA3-512 gate, research findings §2.3), so the solver version is pinned explicitly here
-# rather than through yt-dlp's default extra, which also pulls 7 unused, partly unpinned
-# distributions — see docs/DECISIONS.md 49 and research findings §1.1/§5.  The plugin is
-# GPL-3.0 and image-only (see THIRD_PARTY_NOTICES.md and docs/DECISIONS.md 39); the bbilly1
+# Every version comes from uv.lock, and --locked fails the build when the lock does not match
+# pyproject.toml.  The `image` group there adds the pinned yt-dlp, its EJS challenge-solver
+# scripts and the bgutil PO-token plugin.  yt-dlp 2026.12.06 solves YouTube's `n` challenge with
+# the external `yt-dlp-ejs` scripts and only accepts the vendored version's bytes (0.9.0:
+# major.minor + SHA3-512 gate, research findings §2.3), so the solver version is pinned
+# explicitly rather than through yt-dlp's default extra, which also pulls 7 unused, partly
+# unpinned distributions — see docs/DECISIONS.md 49 and research findings §1.1/§5.  The plugin
+# is GPL-3.0 and image-only (see THIRD_PARTY_NOTICES.md and docs/DECISIONS.md 39); the bbilly1
 # fork commit is the 2.0.2 source that adds the `disable` extractor arg upstream lacks.
-RUN python -m venv /opt/venv \
- && /opt/venv/bin/pip install --no-cache-dir . yt-dlp==2026.12.06 yt-dlp-ejs==0.9.0 \
-      "bgutil-ytdlp-pot-provider @ git+https://github.com/bbilly1/bgutil-ytdlp-pot-provider@9b8f5e8d9a1eb936134eb995d6702716b895e1e4#subdirectory=plugin"
+RUN uv sync --locked --no-editable --group image
 
 # ---- Static ffmpeg / ffprobe ------------------------------------------------
 FROM mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9 AS ffmpeg

@@ -418,13 +418,18 @@ set, and what `/metrics` exposes.
 ## Develop
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+pipx install uv==0.14.0        # once; any other uv install method works too
+uv sync --locked --extra dev   # creates .venv from uv.lock; without --extra dev the dev tools are removed
+. .venv/bin/activate
 ruff check . && ruff format --check .
 mypy --strict vibarr
 pytest -q
 VIBARR_API_KEY=dev VIBARR_DB_PATH=/tmp/vibarr.db python -m vibarr.cli serve
 ```
+
+`uv.lock` pins every Python package, including indirect ones. After changing a dependency **or the version** in
+`pyproject.toml`, run `uv lock` and commit both files; CI and the image build fail on a stale lock. To take newer
+indirect packages run `uv lock --upgrade`. `pip install -e ".[dev]"` still works but ignores the lock.
 
 Python 3.12+. Tests never touch the network: every adapter has a replayable fixture and an autouse guard fails
 the run if a socket opens. Layout: `vibarr/adapters` (one per external service), `vibarr/download.py` (engine),

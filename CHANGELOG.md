@@ -38,6 +38,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Documentation no longer claims per-artist settings are configurable.**
+- **All Python packages are locked in `uv.lock`**, including indirect ones, with hashes for those from
+  PyPI. CI and the image build install from it with `uv`; `uv` itself is not in the image.
 
 ## [0.8.0] — 2026-12-20
 

@@ -529,3 +529,9 @@ were open, what was decided, and what it costs. The three decisions the brief se
 72. **Each request has its own SQLite connection, and multi-step actions run in one transaction.** The connection
     opened at startup stays open for `/api/health` and so that the WAL file is not removed after every request.
     Cost: one connection open per request that uses the database.
+73. **Python packages are locked with `uv`, not `pip-tools`.** One `uv.lock` covers the app, the dev tools and the
+    image; pip-tools needs several files and cannot hash the Git plugin. The image-only pins of entry 49 moved from
+    the Dockerfile to the `image` dependency group, which is not part of the package metadata. `uv` is installed
+    with pip in CI and in the build stage and never reaches the runtime image. Cost: `uv lock` must be run after
+    every dependency or version change, indirect security fixes arrive only with `uv lock --upgrade`, and the build
+    tools (`setuptools`, `wheel`, `hatchling`) and `uv`'s own download are not hash-checked.
