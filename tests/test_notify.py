@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import logging
 import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -13,6 +15,7 @@ from m3_fixtures import connect, m3_settings, seed_library
 
 from vibarr import notify
 from vibarr.config import Settings
+from vibarr.log import configure_logging
 
 NOTIFY_URL = "http://notify.example.test/vibarr-topic"
 
@@ -273,3 +276,30 @@ def test_bot_check_pause_notice_is_sent_once_per_pause(
     assert [sent["Title"] for _, _, sent in recording.posts[1:]] == [
         notify.TITLES["batch_finished"]
     ]
+
+
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_notify_url_never_reaches_the_log(tmp_path: Path, level: str) -> None:
+    settings = m3_settings(tmp_path, VIBARR_NOTIFY_URL=NOTIFY_URL, VIBARR_LOG_LEVEL=level)
+    root = logging.getLogger()
+    httpx_logger = logging.getLogger("httpx")
+    saved = (list(root.handlers), root.level, httpx_logger.level)
+    stream = io.StringIO()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    try:
+        configure_logging(settings, stream=stream)
+        with httpx.Client(transport=transport) as client:
+            result = notify.send(
+                settings,
+                "batch_finished",
+                "1 new, 0 changed",
+                notifier=notify.HttpNotifier(client=client),
+            )
+    finally:
+        root.handlers[:] = saved[0]
+        root.setLevel(saved[1])
+        httpx_logger.setLevel(saved[2])
+
+    assert result.sent is True
+    assert "notify_sent" in stream.getvalue()
+    assert "vibarr-topic" not in stream.getvalue()

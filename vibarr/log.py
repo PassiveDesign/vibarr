@@ -98,7 +98,8 @@ def configure_logging(settings: object, *, stream: TextIO | None = None) -> logg
     """Install the JSON handler (with redaction) on the root logger.
 
     ``settings`` is a :class:`vibarr.config.Settings`; it is typed as ``object`` here only so
-    this module stays importable without a settings instance for unit tests.
+    this module stays importable without a settings instance for unit tests.  The ``httpx``
+    logger is held at WARNING or above so request URLs are never logged.
     """
     secret_values: tuple[str, ...] = ()
     if hasattr(settings, "secret_values"):
@@ -114,4 +115,7 @@ def configure_logging(settings: object, *, stream: TextIO | None = None) -> logg
         root.removeHandler(existing)
     root.addHandler(handler)
     root.setLevel(log_level)
+    # httpx logs every request URL at INFO, and the notification URL carries a secret topic.
+    # ``max`` keeps an ERROR root level from being loosened for this logger.
+    logging.getLogger("httpx").setLevel(max(logging.WARNING, root.level))
     return handler
