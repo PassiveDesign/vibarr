@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from m3_fixtures import connect, m3_settings, seed_library
 
 from vibarr import db, download, scheduler, worker
+from vibarr.api import routes_queue
 from vibarr.api.app import create_app
 from vibarr.config import Settings
 
@@ -404,3 +405,34 @@ def test_jobs_page_shows_why_the_queue_is_paused(client: TestClient) -> None:
     assert page.status_code == 200
     assert '<span class="warn">paused</span>' in page.text
     assert "(bot_check)" not in page.text
+
+
+@pytest.mark.parametrize(("action", "state"), [("retry", "failed"), ("cancel", "queued")])
+def test_a_failing_job_action_changes_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, action: str, state: str
+) -> None:
+    def snapshot() -> list[list[tuple[object, ...]]]:
+        conn = db_conn(client)
+        try:
+            return [
+                [tuple(row) for row in conn.execute(f"SELECT * FROM {table}")]
+                for table in ("job", "video", "event")
+            ]
+        finally:
+            conn.close()
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("event write failed")
+
+    conn = db_conn(client)
+    try:
+        job_id = worker.enqueue(conn, "download", {"video_id": "aaaaaaaaaa1"})
+        conn.execute("UPDATE job SET state = ? WHERE id = ?", (state, job_id))
+        conn.execute("UPDATE video SET status = ? WHERE video_id = 'aaaaaaaaaa1'", (state,))
+    finally:
+        conn.close()
+    before = snapshot()
+    monkeypatch.setattr(routes_queue, "_event", boom)
+    with pytest.raises(RuntimeError, match="event write failed"):
+        client.post(f"/api/queue/{job_id}/{action}", headers=auth())
+    assert snapshot() == before

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from vibarr import db, worker
+from vibarr.api import routes_videos
 from vibarr.api.app import create_app
 from vibarr.config import Settings, load_settings
 
@@ -694,3 +695,67 @@ def test_retry_reuses_a_job_waiting_to_retry(client: TestClient) -> None:
     [job] = _job_rows(client)
     assert job["state"] == "queued"
     assert job["next_attempt_at"] is None
+
+
+def test_each_request_opens_and_closes_its_own_connection(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[sqlite3.Connection] = []
+    original = db.connect
+
+    def recording(db_path: Path) -> sqlite3.Connection:
+        conn = original(db_path)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(db, "connect", recording)
+    assert client.get("/ui/library").status_code == 200
+    assert client.get("/api/videos", headers=auth()).status_code == 200
+    assert client.get("/api/videos").status_code == 401
+    assert client.get("/api/health").json()["db"] == "ok"
+    assert len(opened) == 2
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
+
+@pytest.mark.parametrize(
+    ("action", "body", "status_before"),
+    [
+        ("approve", None, "discovered"),
+        ("relink", {"track_ref_id": 101}, "discovered"),
+        ("ignore", None, "discovered"),
+        ("unignore", None, "ignored"),
+        ("retry", None, "failed"),
+    ],
+)
+def test_a_failing_action_changes_nothing(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    body: dict[str, int] | None,
+    status_before: str,
+) -> None:
+    def snapshot() -> list[list[tuple[object, ...]]]:
+        conn = _conn(client)
+        try:
+            return [
+                [tuple(row) for row in conn.execute(f"SELECT * FROM {table}")]
+                for table in ("video", "candidate", "job", "event")
+            ]
+        finally:
+            conn.close()
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("event write failed")
+
+    conn = _conn(client)
+    try:
+        conn.execute("UPDATE video SET status = ? WHERE video_id = 'aaaaaaaaaa1'", (status_before,))
+    finally:
+        conn.close()
+    before = snapshot()
+    monkeypatch.setattr(routes_videos, "record_event", boom)
+    with pytest.raises(RuntimeError, match="event write failed"):
+        client.post(f"/api/videos/aaaaaaaaaa1/{action}", headers=auth(), json=body)
+    assert snapshot() == before

@@ -22,8 +22,8 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
+from vibarr import db, library, matching, worker
 from vibarr import download as download_engine
-from vibarr import library, matching, worker
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.api.routes_artists import VIDEO_STATUSES
 from vibarr.config import Settings
@@ -143,34 +143,34 @@ def _decide(
     now = _now()
     video_id = str(row["video_id"])
     new_status = "discovered" if decision == "approved" else "rejected"
-    conn.execute(
-        "UPDATE video SET decision = ?, status = CASE WHEN status = 'downloaded' "
-        "THEN status ELSE ? END, updated_at = ? WHERE video_id = ?",
-        (decision, new_status, now, video_id),
-    )
-    cancelled: dict[str, int] = {}
-    if decision == "rejected":
-        cancelled["cancelled_jobs"] = download_engine.cancel_refused_download_jobs(
-            conn, video_id, error="rejected by operator"
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE video SET decision = ?, status = CASE WHEN status = 'downloaded' "
+            "THEN status ELSE ? END, updated_at = ? WHERE video_id = ?",
+            (decision, new_status, now, video_id),
         )
-    conn.execute(
-        "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
-        "WHERE artist_id = ? AND video_id = ?",
-        (decision, now, actor, now, int(row["artist_id"]), video_id),
-    )
-    record_event(
-        conn,
-        kind=f"video_{decision}",
-        artist_id=int(row["artist_id"]),
-        video_id=video_id,
-        payload={
-            "actor": actor,
-            "previous_status": str(row["status"]),
-            "score": int(row["score"]) if row["score"] is not None else None,
-            **cancelled,
-        },
-    )
-    conn.commit()
+        cancelled: dict[str, int] = {}
+        if decision == "rejected":
+            cancelled["cancelled_jobs"] = download_engine.cancel_refused_download_jobs(
+                conn, video_id, error="rejected by operator"
+            )
+        conn.execute(
+            "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
+            "WHERE artist_id = ? AND video_id = ?",
+            (decision, now, actor, now, int(row["artist_id"]), video_id),
+        )
+        record_event(
+            conn,
+            kind=f"video_{decision}",
+            artist_id=int(row["artist_id"]),
+            video_id=video_id,
+            payload={
+                "actor": actor,
+                "previous_status": str(row["status"]),
+                "score": int(row["score"]) if row["score"] is not None else None,
+                **cancelled,
+            },
+        )
     return video_payload(video_row(conn, video_id))
 
 
@@ -231,30 +231,30 @@ def relink_video(
     )
     now = _now()
     old_track_ref_id = int(row["track_ref_id"]) if row["track_ref_id"] is not None else None
-    conn.execute(
-        "UPDATE video SET track_ref_id = ?, match_confidence = ?, version_note = ?, "
-        "status = CASE WHEN status = 'unlinked' THEN 'discovered' ELSE status END, "
-        "updated_at = ? WHERE video_id = ?",
-        (track_ref_id, confidence, "relinked by user", now, video_id),
-    )
-    conn.execute(
-        "UPDATE candidate SET track_ref_id = ?, updated_at = ? "
-        "WHERE artist_id = ? AND video_id = ?",
-        (track_ref_id, now, int(row["artist_id"]), video_id),
-    )
-    record_event(
-        conn,
-        kind="video_relinked",
-        artist_id=int(row["artist_id"]),
-        video_id=video_id,
-        payload={
-            "actor": actor,
-            "old_track_ref_id": old_track_ref_id,
-            "new_track_ref_id": track_ref_id,
-            "confidence": confidence,
-        },
-    )
-    conn.commit()
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE video SET track_ref_id = ?, match_confidence = ?, version_note = ?, "
+            "status = CASE WHEN status = 'unlinked' THEN 'discovered' ELSE status END, "
+            "updated_at = ? WHERE video_id = ?",
+            (track_ref_id, confidence, "relinked by user", now, video_id),
+        )
+        conn.execute(
+            "UPDATE candidate SET track_ref_id = ?, updated_at = ? "
+            "WHERE artist_id = ? AND video_id = ?",
+            (track_ref_id, now, int(row["artist_id"]), video_id),
+        )
+        record_event(
+            conn,
+            kind="video_relinked",
+            artist_id=int(row["artist_id"]),
+            video_id=video_id,
+            payload={
+                "actor": actor,
+                "old_track_ref_id": old_track_ref_id,
+                "new_track_ref_id": track_ref_id,
+                "confidence": confidence,
+            },
+        )
     if settings is not None and row["status"] in {"unlinked", "downloaded"}:
         download_engine.relink_move(settings, conn, video_id)
     return video_payload(video_row(conn, video_id))
@@ -324,43 +324,43 @@ def retry_video(
         )
     # Before any database write: the pool can claim the job as soon as it is queued.
     archive_removed = download_engine.remove_from_archive(settings.archive_path, video_id)
-    existing = download_engine.pending_download_job(conn, video_id)
-    if existing is not None:
-        job_id, job_created = existing, False
-        # A job waiting out its backoff is made due now, so Retry still acts at once.
-        conn.execute(
-            "UPDATE job SET state = 'queued', error = NULL, next_attempt_at = NULL, "
-            "updated_at = ? WHERE id = ? AND state = 'failed'",
-            (_now(), existing),
-        )
-    else:
-        raw_class = row["content_class"]
-        content_class = raw_class if isinstance(raw_class, str) else None
-        job_id = worker.enqueue(
+    with db.transaction(conn):
+        existing = download_engine.pending_download_job(conn, video_id)
+        if existing is not None:
+            job_id, job_created = existing, False
+            # A job waiting out its backoff is made due now, so Retry still acts at once.
+            conn.execute(
+                "UPDATE job SET state = 'queued', error = NULL, next_attempt_at = NULL, "
+                "updated_at = ? WHERE id = ? AND state = 'failed'",
+                (_now(), existing),
+            )
+        else:
+            raw_class = row["content_class"]
+            content_class = raw_class if isinstance(raw_class, str) else None
+            job_id = worker.enqueue(
+                conn,
+                "download",
+                {"video_id": video_id},
+                priority=download_engine.download_job_priority(content_class),
+            )
+            job_created = True
+        download_engine.mark_retry_state(conn, video_id, actor=actor)
+        record_event(
             conn,
-            "download",
-            {"video_id": video_id},
-            priority=download_engine.download_job_priority(content_class),
+            kind="video_retried",
+            artist_id=int(row["artist_id"]),
+            video_id=video_id,
+            payload={
+                "actor": actor,
+                "previous_status": current,
+                "previous_error_class": (
+                    str(row["error_class"]) if row["error_class"] is not None else None
+                ),
+                "job_id": job_id,
+                "job_created": job_created,
+                "archive_removed": archive_removed,
+            },
         )
-        job_created = True
-    download_engine.mark_retry_state(conn, video_id, actor=actor)
-    record_event(
-        conn,
-        kind="video_retried",
-        artist_id=int(row["artist_id"]),
-        video_id=video_id,
-        payload={
-            "actor": actor,
-            "previous_status": current,
-            "previous_error_class": (
-                str(row["error_class"]) if row["error_class"] is not None else None
-            ),
-            "job_id": job_id,
-            "job_created": job_created,
-            "archive_removed": archive_removed,
-        },
-    )
-    conn.commit()
     return {
         "video": video_payload(video_row(conn, video_id)),
         "job_id": job_id,
@@ -393,26 +393,27 @@ def ignore_video(
             detail=f"cannot ignore a video with status {current!r}",
         )
     now = _now()
-    conn.execute(
-        "UPDATE video SET status = 'ignored', ignored_at = ?, updated_at = ? WHERE video_id = ?",
-        (now, now, video_id),
-    )
-    cancelled = download_engine.cancel_refused_download_jobs(
-        conn, video_id, error="ignored by operator"
-    )
-    record_event(
-        conn,
-        kind="video_ignored",
-        artist_id=int(row["artist_id"]),
-        video_id=video_id,
-        payload={
-            "actor": actor,
-            "previous_status": current,
-            "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
-            "cancelled_jobs": int(cancelled),
-        },
-    )
-    conn.commit()
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE video SET status = 'ignored', ignored_at = ?, updated_at = ? "
+            "WHERE video_id = ?",
+            (now, now, video_id),
+        )
+        cancelled = download_engine.cancel_refused_download_jobs(
+            conn, video_id, error="ignored by operator"
+        )
+        record_event(
+            conn,
+            kind="video_ignored",
+            artist_id=int(row["artist_id"]),
+            video_id=video_id,
+            payload={
+                "actor": actor,
+                "previous_status": current,
+                "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
+                "cancelled_jobs": int(cancelled),
+            },
+        )
     return video_payload(video_row(conn, video_id))
 
 
@@ -427,23 +428,23 @@ def unignore_video(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"only ignored videos can be unignored (status is {current!r})",
         )
-    conn.execute(
-        "UPDATE video SET status = 'discovered', ignored_at = NULL, updated_at = ? "
-        "WHERE video_id = ?",
-        (_now(), video_id),
-    )
-    record_event(
-        conn,
-        kind="video_unignored",
-        artist_id=int(row["artist_id"]),
-        video_id=video_id,
-        payload={
-            "actor": actor,
-            "previous_status": "ignored",
-            "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
-        },
-    )
-    conn.commit()
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE video SET status = 'discovered', ignored_at = NULL, updated_at = ? "
+            "WHERE video_id = ?",
+            (_now(), video_id),
+        )
+        record_event(
+            conn,
+            kind="video_unignored",
+            artist_id=int(row["artist_id"]),
+            video_id=video_id,
+            payload={
+                "actor": actor,
+                "previous_status": "ignored",
+                "error_class": str(row["error_class"]) if row["error_class"] is not None else None,
+            },
+        )
     return video_payload(video_row(conn, video_id))
 
 

@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
@@ -97,6 +97,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
         ytdlp_version = _ytdlp_version(runtime)
 
         app.state.settings = runtime
+        # Startup tasks and /api/health only; requests open their own (deps.get_db).
         app.state.db = conn
         app.state.ytdlp_version = ytdlp_version
 
@@ -146,7 +147,12 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
                 worker_thread.stop()
             conn.close()
 
-    app = FastAPI(title="Vibarr", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="Vibarr",
+        version=__version__,
+        lifespan=lifespan,
+        dependencies=[Depends(deps.request_db)],
+    )
     app.add_middleware(BaseHTTPMiddleware, dispatch=_deny_framing)
     app.include_router(metrics.router)
     app.include_router(routes_artists.router)
@@ -161,12 +167,11 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, str]:
         """Liveness/readiness for the container healthcheck.  Auth-exempt, leaks nothing."""
-        conn = deps.get_db(request)
         ytdlp_version = getattr(request.app.state, "ytdlp_version", "missing")
         return {
             "status": "ok",
             "version": __version__,
-            "db": "ok" if db.healthy(conn) else "error",
+            "db": "ok" if db.healthy(request.app.state.db) else "error",
             "ytdlp": str(ytdlp_version),
         }
 

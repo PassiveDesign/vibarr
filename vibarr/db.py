@@ -1,9 +1,9 @@
 """SQLite connection helper and the forward-only, idempotent migration runner.
 
-Several threads and processes write to the database: the API handlers (which share one
-connection), the worker, the download pool, the scheduler and CLI commands.  WAL lets readers
-run beside a writer, and SQLite's own lock admits one writer at a time.  Every connection
-applies the same PRAGMAs.
+Several threads and processes write to the database: the API handlers (one connection per
+request), the worker, the download pool, the scheduler and CLI commands.  WAL lets readers run
+beside a writer, and SQLite's own lock admits one writer at a time.  Every connection applies the
+same PRAGMAs.
 
 Migrations are numbered SQL files applied in lexical order, one transaction per file, recorded
 in ``schema_migrations``; re-running the runner is a no-op.  There are no down-migrations.
@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import sqlite3
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,6 +38,23 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     return conn
+
+
+@contextlib.contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run the block as one write transaction: commit on success, roll back on any exception.
+
+    Connections are in autocommit mode, so without this every statement commits on its own.
+    Transactions do not nest: the block must not call ``conn.commit()`` or a helper that opens
+    its own transaction.  Keep file and network work outside, because the write lock is held.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def healthy(conn: sqlite3.Connection) -> bool:

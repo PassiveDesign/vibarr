@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 import secrets
 import sqlite3
+from collections.abc import AsyncIterator
 
 from fastapi import Header, HTTPException, Request, status
 
+from vibarr import db
 from vibarr.config import Settings
 
 logger = logging.getLogger("vibarr.api.auth")
@@ -21,11 +23,25 @@ def get_settings(request: Request) -> Settings:
     return settings
 
 
+async def request_db(request: Request) -> AsyncIterator[None]:
+    """App-wide dependency: close the connection :func:`get_db` opened for this request."""
+    request.state.db = None
+    try:
+        yield
+    finally:
+        conn: sqlite3.Connection | None = request.state.db
+        if conn is not None:
+            conn.close()
+
+
 def get_db(request: Request) -> sqlite3.Connection:
-    """The read connection stored on application state by the lifespan."""
-    conn = getattr(request.app.state, "db", None)
-    if not isinstance(conn, sqlite3.Connection):
+    """This request's own connection, opened on first use."""
+    if not hasattr(request.state, "db"):
         raise RuntimeError("database connection is not initialised")
+    conn: sqlite3.Connection | None = request.state.db
+    if conn is None:
+        conn = db.connect(get_settings(request).db_path)
+        request.state.db = conn
     return conn
 
 

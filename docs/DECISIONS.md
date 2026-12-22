@@ -526,3 +526,6 @@ were open, what was decided, and what it costs. The three decisions the brief se
 71. **Tags are embedded in the temp file, before the rename.** The staged file stays untouched, and a failed tag
     write is undone by copying it again. Cost: the optional IMVDb lookup now runs before the file is placed, and a
     failed tag write costs a second copy.
+72. **Each request has its own SQLite connection, and multi-step actions run in one transaction.** The connection
+    opened at startup stays open for `/api/health` and so that the WAL file is not removed after every request.
+    Cost: one connection open per request that uses the database.

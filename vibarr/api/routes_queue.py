@@ -19,7 +19,7 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from vibarr import download, storage, worker
+from vibarr import db, download, storage, worker
 from vibarr.adapters.ytdlp import terminate_active
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.config import Settings
@@ -119,25 +119,25 @@ def retry_job(
         content_class = raw_class if isinstance(raw_class, str) else None
         priority = download.download_job_priority(content_class)
     now = worker.now_iso()
-    conn.execute(
-        "UPDATE job SET state = 'queued', max_attempts = ?, priority = ?, error = NULL, "
-        "next_attempt_at = ?, updated_at = ? WHERE id = ?",
-        (attempts + 1, priority, now, now, job_id),
-    )
-    if isinstance(video_id, str):
-        download.mark_retry_state(conn, video_id, actor=actor)
-    _event(
-        conn,
-        "job_retried",
-        job_id,
-        {
-            "actor": actor,
-            "attempts": attempts,
-            "max_attempts": attempts + 1,
-            "archive_removed": archive_removed,
-        },
-    )
-    conn.commit()
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE job SET state = 'queued', max_attempts = ?, priority = ?, error = NULL, "
+            "next_attempt_at = ?, updated_at = ? WHERE id = ?",
+            (attempts + 1, priority, now, now, job_id),
+        )
+        if isinstance(video_id, str):
+            download.mark_retry_state(conn, video_id, actor=actor)
+        _event(
+            conn,
+            "job_retried",
+            job_id,
+            {
+                "actor": actor,
+                "attempts": attempts,
+                "max_attempts": attempts + 1,
+                "archive_removed": archive_removed,
+            },
+        )
     return job_payload(_job_row(conn, job_id))
 
 
@@ -151,25 +151,25 @@ def cancel_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") ->
             detail=f"cannot cancel a {state!r} job",
         )
     terminated = terminate_active(str(job_id)) if state == "running" else False
-    conn.execute(
-        "UPDATE job SET state = 'cancelled', error = ?, updated_at = ? WHERE id = ?",
-        ("cancelled by operator", worker.now_iso(), job_id),
-    )
-    payload = _payload(row["payload_json"])
-    video_id = payload.get("video_id")
-    if isinstance(video_id, str):
+    with db.transaction(conn):
         conn.execute(
-            "UPDATE video SET status = 'discovered', updated_at = ? "
-            "WHERE video_id = ? AND status IN ('queued', 'downloading')",
-            (worker.now_iso(), video_id),
+            "UPDATE job SET state = 'cancelled', error = ?, updated_at = ? WHERE id = ?",
+            ("cancelled by operator", worker.now_iso(), job_id),
         )
-    _event(
-        conn,
-        "job_cancelled",
-        job_id,
-        {"actor": actor, "previous_state": state, "subprocess_terminated": terminated},
-    )
-    conn.commit()
+        payload = _payload(row["payload_json"])
+        video_id = payload.get("video_id")
+        if isinstance(video_id, str):
+            conn.execute(
+                "UPDATE video SET status = 'discovered', updated_at = ? "
+                "WHERE video_id = ? AND status IN ('queued', 'downloading')",
+                (worker.now_iso(), video_id),
+            )
+        _event(
+            conn,
+            "job_cancelled",
+            job_id,
+            {"actor": actor, "previous_state": state, "subprocess_terminated": terminated},
+        )
     return job_payload(_job_row(conn, job_id))
 
 
