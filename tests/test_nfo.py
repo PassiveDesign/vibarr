@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from vibarr import nfo
+from vibarr import faststart, nfo, storage
 
 VIDEO = Path("/musicvideos/Artist One/Artist One - Song One-video.mp4")
 
@@ -285,6 +285,7 @@ def test_embed_metadata_writes_tags_when_mutagen_can_read_the_file(tmp_path: Pat
         capture_output=True,
     )
     assert nfo.embed_metadata(video, META) is True
+    assert faststart.check(video)[0] is True
     from mutagen.mp4 import MP4
 
     tags = MP4(str(video)).tags
@@ -498,3 +499,22 @@ def test_nfo_omits_an_element_left_empty_by_the_cleanup() -> None:
         summary="\x08",
     )
     assert ElementTree.fromstring(nfo.nfo_xml(meta)).find("plot") is None
+
+
+def test_kodi_artwork_goes_through_the_atomic_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "Artist One - Song One-video.mp4"
+    upload = tmp_path / "upload.jpg"
+    upload.write_bytes(b"\xff\xd8thumb")
+    copied: list[Path] = []
+    original = storage.atomic_copy
+
+    def recording(source: Path, target: Path) -> bool:
+        copied.append(target)
+        return original(source, target)
+
+    monkeypatch.setattr(storage, "atomic_copy", recording)
+    written = nfo.write_artwork(video, upload, folder_art=True)
+    assert len(written) == 3
+    assert tuple(copied) == written

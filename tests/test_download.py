@@ -2396,3 +2396,24 @@ def test_cli_resume_clears_the_pause(
     assert download.pause_reason(conn) is None
     [resumed] = events(conn, "queue_resumed")
     assert payload(resumed)["actor"] == "cli"
+
+
+def test_tags_are_written_to_the_temp_never_to_the_placed_video(
+    library: tuple[Settings, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, conn = library
+    target = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    seen: list[tuple[str, bool]] = []
+
+    def broken_tagger(path: Path, meta: nfo.Metadata) -> bool:
+        seen.append((path.name, target.exists()))
+        path.write_bytes(b"half-written")
+        return False
+
+    monkeypatch.setattr(nfo, "embed_metadata", broken_tagger)
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.path == target
+    [(name, already_placed)] = seen
+    assert storage.is_vibarr_part(name)
+    assert already_placed is False
+    assert faststart.check(target)[0] is True

@@ -31,6 +31,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -163,11 +164,25 @@ def atomic_write(path: Path, data: bytes | str, *, mode: int = 0o644) -> Path:
     return path
 
 
-def atomic_copy(source: Path, target: Path, *, mode: int = 0o644) -> bool:
+def _fsync_file(path: Path) -> None:
+    with path.open("r+b") as handle:
+        os.fsync(handle.fileno())
+
+
+def atomic_copy(
+    source: Path,
+    target: Path,
+    *,
+    mode: int = 0o644,
+    finish: Callable[[Path], bool] | None = None,
+) -> bool:
     """Copy ``source`` to ``target`` through a unique ``.vibarr-*.part`` + ``os.replace``.
 
     Returns ``True`` when ``target`` already existed (the placement replaced a file), which is
     what the sweep reports as *changed* rather than *new*.
+
+    ``finish`` may edit the temp file (embedding tags) before it is exposed.  When it returns
+    ``False`` the temp is copied again from ``source``, so a half-done edit is never placed.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     existed = target.exists()
@@ -180,6 +195,10 @@ def atomic_copy(source: Path, target: Path, *, mode: int = 0o644) -> bool:
                 shutil.copyfileobj(reader, writer, COPY_CHUNK)
                 writer.flush()
                 os.fsync(writer.fileno())
+            if finish is not None:
+                if not finish(part):
+                    shutil.copyfile(source, part)
+                _fsync_file(part)
             os.replace(part, target)
         except BaseException:
             part.unlink(missing_ok=True)
@@ -190,9 +209,9 @@ def atomic_copy(source: Path, target: Path, *, mode: int = 0o644) -> bool:
     return existed
 
 
-def place_file(source: Path, target: Path) -> bool:
+def place_file(source: Path, target: Path, *, finish: Callable[[Path], bool] | None = None) -> bool:
     """Place ``source`` at ``target`` atomically; returns whether ``target`` pre-existed."""
-    return atomic_copy(source, target)
+    return atomic_copy(source, target, finish=finish)
 
 
 def is_within(root: Path, path: Path) -> bool:

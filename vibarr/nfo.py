@@ -30,7 +30,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import shutil
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -335,7 +334,7 @@ def write_artwork(
         return tuple(written)
     thumb = stem.parent / f"{stem.name}-thumb.jpg"
     try:
-        thumb.write_bytes(thumbnail.read_bytes())
+        storage.atomic_copy(thumbnail, thumb)
     except OSError:
         logger.warning(
             "could not write thumbnail sidecar",
@@ -349,7 +348,7 @@ def write_artwork(
             if target.exists():
                 continue
             try:
-                shutil.copyfile(thumbnail, target)
+                storage.atomic_copy(thumbnail, target)
             except OSError:
                 logger.warning(
                     "could not write folder art",
@@ -447,7 +446,11 @@ def write_series_sidecars(
 
 
 def embed_metadata(video_path: Path, meta: Metadata) -> bool:
-    """Write title/artist/album/year/track/genre + provenance into the MP4 tags."""
+    """Write title/artist/album/year/track/genre + provenance into the MP4 tags.
+
+    Edits ``video_path`` in place, so callers pass a temp copy, never a placed file.  ``False``
+    means the tags were not written and the file may be damaged.
+    """
     try:
         from mutagen.mp4 import MP4, MP4FreeForm
     except ImportError:  # pragma: no cover - mutagen is a hard dependency

@@ -518,3 +518,11 @@ were open, what was decided, and what it costs. The three decisions the brief se
     downloads already running may fail the same way.
 70. **The `httpx` logger is held at WARNING or above.** The notification URL carries a secret topic. Cost:
     request lines disappear for every `httpx` user (Lidarr, Plex and the others), at `DEBUG` too.
+
+---
+
+## Low-finding fixes
+
+71. **Tags are embedded in the temp file, before the rename.** The staged file stays untouched, and a failed tag
+    write is undone by copying it again. Cost: the optional IMVDb lookup now runs before the file is placed, and a
+    failed tag write costs a second copy.

@@ -339,3 +339,48 @@ def test_atomic_copy_uses_a_marked_unique_temp(
     assert seen[0].name != seen[1].name
     assert all(storage.is_vibarr_part(path.name) for path in seen)
     assert list(target.parent.glob("*.part")) == []
+
+
+def test_atomic_copy_finish_edits_the_temp_before_the_target_appears(tmp_path: Path) -> None:
+    source = tmp_path / "staged.mp4"
+    source.write_bytes(b"payload")
+    target = tmp_path / "out" / "video.mp4"
+
+    def finish(part: Path) -> bool:
+        assert storage.is_vibarr_part(part.name)
+        assert not target.exists()
+        part.write_bytes(part.read_bytes() + b"+tags")
+        return True
+
+    storage.atomic_copy(source, target, finish=finish)
+    assert target.read_bytes() == b"payload+tags"
+    assert source.read_bytes() == b"payload"
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_atomic_copy_discards_a_failed_finish(tmp_path: Path) -> None:
+    source = tmp_path / "staged.mp4"
+    source.write_bytes(b"payload")
+    target = tmp_path / "video.mp4"
+
+    def finish(part: Path) -> bool:
+        part.write_bytes(b"half")
+        return False
+
+    storage.atomic_copy(source, target, finish=finish)
+    assert target.read_bytes() == b"payload"
+
+
+def test_atomic_copy_keeps_the_target_when_finish_raises(tmp_path: Path) -> None:
+    source = tmp_path / "staged.mp4"
+    source.write_bytes(b"new")
+    target = tmp_path / "video.mp4"
+    target.write_bytes(b"old")
+
+    def finish(part: Path) -> bool:
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        storage.atomic_copy(source, target, finish=finish)
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.glob("*.part")) == []

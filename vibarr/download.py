@@ -1431,13 +1431,6 @@ def download_video(
         video = load_video(conn, video.video_id)
     _record_fallback(conn, settings, video, plan)
     target = plan.directory / plan.filename
-    with _claim_target(conn, video.video_id, target):
-        existed = storage.place_file(staged, target)
-        record_placement(conn, video, plan, target, created=existed)
-
-    if plan.link_path is not None and plan.link_path != target:
-        _place_symlink(conn, video, target, plan.link_path)
-
     info = _info_json(staging, video.video_id)
     quality = _quality_from_info(info)
     downloaded_at = now_iso()
@@ -1450,6 +1443,19 @@ def download_video(
         quality=quality,
         imvdb_adapter=imvdb_adapter,
     )
+    with _claim_target(conn, video.video_id, target):
+        existed = storage.place_file(
+            staged,
+            target,
+            finish=(lambda part: nfo.embed_metadata(part, metadata))
+            if settings.write_nfo
+            else None,
+        )
+        record_placement(conn, video, plan, target, created=existed)
+
+    if plan.link_path is not None and plan.link_path != target:
+        _place_symlink(conn, video, target, plan.link_path)
+
     if settings.write_nfo:
         profile = nfo_profile(settings, target)
         thumbnail = _first_existing(staging, video.video_id, (".jpg", ".webp", ".png"))
@@ -1464,7 +1470,6 @@ def download_video(
                 and storage.is_within(settings.musicvideos_dir, target),
                 profile=profile,
             )
-        nfo.embed_metadata(target, metadata)
 
     _sidecars(staging, video.video_id, target)
     reclassify.record_placement_classification(conn, video.video_id, video.title, target)
