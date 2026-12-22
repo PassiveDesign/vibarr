@@ -22,6 +22,16 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Artists are re-enabled** at the next Lidarr sync once they have track files or are monitored again.
 - **Reject and Ignore stop queued and retrying downloads.** Retry on a video that is waiting to
   retry makes that job due now.
+- **A CLI `sweep` no longer counts its own job as a download in flight**, so it uses every slot and
+  the full hourly budget; with a concurrency or hourly cap of 1 it now downloads.
+- **A video listed in the download archive but missing no longer stays `downloading`.** It is marked
+  failed, and Retry removes the archive entry and downloads it again. Rows already stuck in
+  `downloading` are released by one CLI `sweep`; the next nightly sweep or check-now then marks them
+  failed so they can be retried.
+- **The first bot check pauses the queue** instead of failing the whole backlog. It stays paused until
+  resumed on `/ui/jobs`, with `POST /api/queue/resume` or with the new `vibarr resume` command.
+- **The notification URL is no longer logged.** `httpx` request lines no longer appear for any
+  service.
 
 ## [0.8.0] — 2026-12-20
 

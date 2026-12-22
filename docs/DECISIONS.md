@@ -365,7 +365,7 @@ were open, what was decided, and what it costs. The three decisions the brief se
     (`max_downloads_per_hour <= 0` — unreachable through config, floor 1 — means no hourly budget: free
     slots only). `completed_last_hour` = `downloads_in_last_hour` (existing SQL over `video.downloaded_at`);
     `in_flight` = `download.in_flight_downloads` = `SELECT COUNT(*) FROM job WHERE type = 'download' AND
-    state = 'running'`. Both `DownloadPool.run()` and `download.sweep()` call it, so the pool and CLI cannot
+    state = 'running' AND payload_json LIKE '%"video_id":%'` (entry 67). Both `DownloadPool.run()` and `download.sweep()` call it, so the pool and CLI cannot
     drift; the pool caps claims by free slots, waits on the existing `POLL_INTERVAL_S` (5 s) poll, never
     fails or re-queues jobs, leaves the remainder `queued`, resumes as the window frees and logs
     `download_budget_spent` (fields `completed_last_hour`, `in_flight`, `max_downloads_per_hour`,
@@ -501,3 +501,20 @@ were open, what was decided, and what it costs. The three decisions the brief se
     Retry reuses a waiting job and makes it due now. Cost: a download already running when the video is rejected
     still completes (cancel it on `/ui/jobs`), and a rejected video whose running attempt then fails shows
     `failed` until Retry returns it to `rejected`.
+
+---
+
+## Medium-finding fixes
+
+67. **Only download jobs that name a video count as in flight.** The CLI `sweep` wrapper row has no `video_id`,
+    so it takes no slot and no hourly budget. Cost: any future download job without a `video_id` would be
+    invisible to the budget.
+68. **An archive hit fails the video, and Retry removes its archive entry.** The job ends `done`, so nothing
+    retries by itself; the archive is edited in place under yt-dlp's `flock`. Cost: Retry removes the entry
+    whatever the failure class was, and a crash during the rewrite can lose trailing entries.
+69. **The first bot check pauses the queue until someone resumes it.** The pause and its reason are recorded as
+    an audit event, shown on `/ui/jobs`, and `bot_check_detected` is sent; `resume` was added to the CLI. No new
+    setting. Cost: one misclassified video stops all downloads, the video that hit the check stays `failed`, and
+    downloads already running may fail the same way.
+70. **The `httpx` logger is held at WARNING or above.** The notification URL carries a secret topic. Cost:
+    request lines disappear for every `httpx` user (Lidarr, Plex and the others), at `DEBUG` too.

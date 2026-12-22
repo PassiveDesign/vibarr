@@ -15,7 +15,7 @@ scheduled jobs.
 | after each batch | Plex partial scan + artist metadata refresh (debounced) | `plex_refresh` |
 | after each batch | at most four notifications | `notify` |
 
-The CLI runs the same code by hand: `sync-artists`, `resolve-channels`, `discover`, `sweep`, `upgrade-ytdlp`,
+The CLI runs the same code by hand: `sync-artists`, `resolve-channels`, `discover`, `sweep`, `resume`, `upgrade-ytdlp`,
 `nfo-refresh`, `rename-share`, `upgrade-share`, `migrate`, `version`. Useful for a first run and for debugging,
 since each prints one JSON line.
 `nfo-refresh` rewrites the NFO + artwork sidecars for obtained videos in the music-videos share with the configured
@@ -41,7 +41,8 @@ old-stem sidecars, is one-way (back up first), makes no network call, creates no
 completed pass.
 
 Pause without stopping the container: **/ui/jobs → Pause** (or `POST /api/queue/pause`). In-flight downloads
-finish; nothing new is claimed. A `SIGTERM` (container stop) drains for `VIBARR_DRAIN_TIMEOUT_S` (default 300 s),
+finish; nothing new is claimed. Resume with **/ui/jobs → Resume**, `POST /api/queue/resume` or
+`python -m vibarr.cli resume`. A `SIGTERM` (container stop) drains for `VIBARR_DRAIN_TIMEOUT_S` (default 300 s),
 then terminates; the interrupted download's `.part` stays in `<musicvideos>/.staging/<video_id>/` and resumes on
 the next start.
 
@@ -98,6 +99,11 @@ A pinned client replaces the first attempt and turns the fallback off, so a wron
 
 Retry a dead job once the cookies are in place (or after changing the client): **/ui/jobs → Retry**, or
 `POST /api/queue/{job_id}/retry` (grants exactly one more attempt).
+
+**A bot check pauses the queue.** The first `bot_check` pauses the queue, so the remaining videos stay `queued`
+instead of failing one after another; downloads already running finish (and may hit the same check). The queue
+stays paused until you resume it. Fix access, resume (§1), then **Retry** the failed video. `/ui/jobs` shows
+`paused (bot_check)`.
 
 Cookies expire. When bot checks come back, re-export. Cookies are personal credentials: keep the file out of the
 repository, out of screenshots and out of the notification payloads (Vibarr never puts them there).
@@ -160,7 +166,7 @@ are what ntfy reads (a generic webhook consumer can ignore them).
 |---|---|---|
 | `batch_finished` | a sweep finished (counts, failures, pauses) | one per sweep |
 | `artist_first_failure` | an artist's download failed | once per 24 h, or immediately if the failure class changes |
-| `bot_check_detected` | a bot check was hit | once per hour |
+| `bot_check_detected` | a bot check was hit, or one paused the queue | once per hour; also once at each pause |
 | `disk_below_threshold` | free space under `VIBARR_DISK_WARN_PCT` | once per day |
 
 ntfy example: `VIBARR_NOTIFY_URL=http://ntfy.example.test/vibarr-topic`. The URL carries your topic — it is

@@ -57,7 +57,8 @@ will fail with a clear error.
 
 | Symptom | Error class | Fix |
 |---|---|---|
-| Job dead, message says "bot check" | `bot_check` | set `VIBARR_POT_PROVIDER_URL` to a bgutil provider first, then mount cookies (§2 of operations) or pin `VIBARR_YTDLP_PLAYER_CLIENT` (`auto` already tried the embedded client once), then **Retry** |
+| Job dead, message says "bot check" | `bot_check` | set `VIBARR_POT_PROVIDER_URL` to a bgutil provider first, then mount cookies (§2 of operations) or pin `VIBARR_YTDLP_PLAYER_CLIENT` (`auto` already tried the embedded client once). The queue is paused: resume it (**/ui/jobs → Resume** or `python -m vibarr.cli resume`), then **Retry** |
+| Video failed, message says "the download archive already lists this video" | yt-dlp's archive has the id but Vibarr has no file for it | **Retry** on `/ui/problems` removes the archive entry and downloads it again |
 | Job dead, message says "already belongs to video" | `target_conflict` | two videos want the same file name; nothing was overwritten. **Ignore** this one, or remove or relink the other, then **Retry** |
 | Job failed repeatedly | `geo_blocked` | the upload is not available in your region |
 | Job failed | `members_only` | needs a members cookie; otherwise give up on that video |
