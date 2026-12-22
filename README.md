@@ -180,7 +180,7 @@ with a message naming every offending variable.
 | `VIBARR_DISK_WARN_PCT` | `10` | free-space warning threshold |
 | `VIBARR_PLEX_REFRESH_ARTIST_DEBOUNCE_S` | `600` | at most one scan+refresh per artist |
 | `VIBARR_PLEX_REFRESH_LIBRARY_DEBOUNCE_S` | `3600` | at most one library-wide listing/scan |
-| `VIBARR_LOG_LEVEL` | `INFO` | JSON logs on stdout |
+| `VIBARR_LOG_LEVEL` | `INFO` | JSON logs on stderr |
 
 [`.env.example`](.env.example) is the complete, commented list.
 

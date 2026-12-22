@@ -1,10 +1,10 @@
 # Troubleshooting
 
-Start with the structured logs (stdout, JSON, one line per event, every line carries a `job_id`) and the audit
+Start with the structured logs (stderr, JSON, one line per event, every line carries a `job_id`) and the audit
 table: `/ui/settings`, `/ui/jobs` and `/ui/videos` show what the log says, without `jq`.
 
 ```bash
-docker logs vibarr --since 1h | grep '"level": "ERROR"'
+docker logs vibarr --since 1h 2>&1 | grep '"level": "ERROR"'
 docker exec vibarr python -m vibarr.cli version
 curl -fsS localhost:8484/api/health
 ```
