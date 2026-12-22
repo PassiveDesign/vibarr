@@ -1122,9 +1122,7 @@ def test_kodi_profile_is_still_the_default_for_global_files(tmp_path: Path) -> N
     conn.close()
 
 
-def test_share_name_collision_overwrites_and_reports_changed_without_a_counter(
-    tmp_path: Path,
-) -> None:
+def test_share_name_collision_refuses_and_keeps_the_first_video(tmp_path: Path) -> None:
     settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global")
     conn = connect(settings)
     seed_library(conn, settings, video_id=VIDEO_ID, song_title="Song One")
@@ -1136,23 +1134,122 @@ def test_share_name_collision_overwrites_and_reports_changed_without_a_counter(
         track_filename="Artist One - Album One - 02 - Song One.flac",
     )
     first = download.download_video(settings, conn, VIDEO_ID)
-    second = download.download_video(settings, conn, SECOND_ID)
     assert first.outcome == "new"
-    assert second.outcome == "changed"
-
     target = settings.musicvideos_dir / "Artist One" / "Artist One - Song One.mp4"
-    rows = conn.execute("SELECT video_id, path FROM video ORDER BY video_id").fetchall()
-    assert [(str(row["video_id"]), str(row["path"])) for row in rows] == [
-        (VIDEO_ID, str(target)),
-        (SECOND_ID, str(target)),
-    ]
-    assert list((settings.musicvideos_dir / "Artist One").glob("*.mp4")) == [target]
-    placed = events(conn, "file_placed")
-    assert len(placed) == 2
-    body = payload(placed[1])
-    assert body["replaced_existing"] is True
-    assert body["token"] == ""
-    assert str(body["final_path"]).endswith("Artist One - Song One.mp4")
+    target.write_bytes(b"first video")
+    nfo_before = target.with_suffix(".nfo").read_bytes()
+    row_sql = "SELECT * FROM video WHERE video_id = ?"
+    first_row = dict(conn.execute(row_sql, (VIDEO_ID,)).fetchone())
+
+    with pytest.raises(download.DownloadError) as raised:
+        download.download_video(settings, conn, SECOND_ID)
+
+    assert raised.value.error_class == "target_conflict"
+    assert raised.value.retryable is False
+    assert target.read_bytes() == b"first video"
+    assert target.with_suffix(".nfo").read_bytes() == nfo_before
+    assert dict(conn.execute(row_sql, (VIDEO_ID,)).fetchone()) == first_row
+    assert conn.execute(row_sql, (SECOND_ID,)).fetchone()["path"] is None
+    assert len(events(conn, "file_placed")) == 1
+    conn.close()
+
+
+def test_concurrent_jobs_for_one_target_place_exactly_one_video(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="inline", VIBARR_CONCURRENCY="2")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    seed_library(conn, settings, video_id=SECOND_ID)
+    report = download.sweep(settings, conn)
+    assert report.new == 1
+    assert report.changed == 0
+    assert report.failed == {"target_conflict": 1}
+    videos = list(album_dir(settings).glob("*.mp4"))
+    assert len(videos) == 1
+    statuses = {
+        str(row["video_id"]): str(row["status"])
+        for row in conn.execute("SELECT video_id, status FROM video")
+    }
+    winner = next(video for video, state in statuses.items() if state == "downloaded")
+    loser = next(video for video in statuses if video != winner)
+    nfo_text = videos[0].with_suffix(".nfo").read_text(encoding="utf-8")
+    assert winner in nfo_text
+    assert loser not in nfo_text
+    jobs = conn.execute("SELECT state FROM job WHERE type = 'download'").fetchall()
+    assert sorted(str(row["state"]) for row in jobs) == ["dead", "done"]
+    conn.close()
+
+
+def test_relink_refuses_a_target_owned_by_another_video(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="inline")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    first = download.download_video(settings, conn, VIDEO_ID)
+    assert first.path is not None
+    first.path.write_bytes(b"first video")
+    seed_library(conn, settings, video_id=SECOND_ID, with_track=False)
+    second = download.download_video(settings, conn, SECOND_ID)
+    assert second.path is not None
+    conn.execute(
+        "UPDATE video SET track_ref_id = (SELECT track_ref_id FROM video WHERE video_id = ?), "
+        "status = 'discovered' WHERE video_id = ?",
+        (VIDEO_ID, SECOND_ID),
+    )
+    conn.commit()
+
+    assert download.relink_move(settings, conn, SECOND_ID) is None
+
+    assert first.path.read_bytes() == b"first video"
+    assert second.path.is_file()
+    row = conn.execute("SELECT status, path FROM video WHERE video_id = ?", (SECOND_ID,)).fetchone()
+    assert row["path"] == str(second.path)
+    assert row["status"] == "downloaded"
+    assert len(events(conn, "placement_conflict")) == 1
+    conn.close()
+
+
+def test_symlink_mode_never_replaces_a_real_file(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="symlink")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    link = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    link.write_bytes(b"someone else's file")
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+    assert outcome.outcome == "new"
+    assert not link.is_symlink()
+    assert link.read_bytes() == b"someone else's file"
+    assert payload(events(conn, "symlink_failed")[0])["reason"] == "real_file"
+    conn.close()
+
+
+def test_symlink_mode_keeps_another_videos_link(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="symlink", VIBARR_NFO_PROFILE="plex-series")
+    conn = connect(settings)
+    seed_library(conn, settings, video_id=VIDEO_ID)
+    seed_library(conn, settings, video_id=SECOND_ID)
+    first = download.download_video(settings, conn, VIDEO_ID)
+    second = download.download_video(settings, conn, SECOND_ID)
+    assert first.path is not None and second.path is not None
+    assert first.path.is_file() and second.path.is_file()
+    link = album_dir(settings) / "Artist One - Album One - 01 - Song One - Song One-video.mp4"
+    assert link.resolve() == first.path.resolve()
+    assert VIDEO_ID in str(payload(events(conn, "symlink_failed")[0])["reason"])
+    conn.close()
+
+
+def test_placement_resumes_over_its_own_file_after_a_crash(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    first = download.download_video(settings, conn, VIDEO_ID)
+    conn.execute("UPDATE video SET path = NULL, status = 'queued' WHERE video_id = ?", (VIDEO_ID,))
+    conn.commit()
+    staging = settings.staging_dir / VIDEO_ID
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / f"{VIDEO_ID}.mp4").write_bytes(mp4_bytes())
+    again = download.download_video(settings, conn, VIDEO_ID)
+    assert again.outcome == "changed"
+    row = conn.execute("SELECT path FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
+    assert row["path"] == str(first.path)
     conn.close()
 
 

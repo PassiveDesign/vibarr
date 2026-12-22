@@ -50,6 +50,7 @@ ERROR_CLASSES: tuple[str, ...] = (
     "removed",
     "age_gated",
     "no_stream",
+    "target_conflict",
     "unknown",
 )
 

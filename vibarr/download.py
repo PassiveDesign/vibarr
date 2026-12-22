@@ -40,8 +40,9 @@ import subprocess
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -74,7 +75,13 @@ class DirectorSource(Protocol):
 
 
 FailureClass = Literal[
-    "geo_blocked", "members_only", "removed", "age_gated", "bot_check", "no_stream"
+    "geo_blocked",
+    "members_only",
+    "removed",
+    "age_gated",
+    "bot_check",
+    "no_stream",
+    "target_conflict",
 ]
 
 FAILURE_CLASSES: Final[tuple[str, ...]] = (
@@ -84,6 +91,7 @@ FAILURE_CLASSES: Final[tuple[str, ...]] = (
     "age_gated",
     "bot_check",
     "no_stream",
+    "target_conflict",
 )
 
 #: The brief's format ladder: AVC video + AAC audio, ≤ 1080p, progressive mp4 fallback.
@@ -181,8 +189,8 @@ class DownloadError(RuntimeError):
 
     @property
     def retryable(self) -> bool:
-        """``bot_check`` surfaces immediately; every other class may use the job retries."""
-        return self.error_class != "bot_check"
+        """``bot_check`` and ``target_conflict`` surface immediately; the rest may retry."""
+        return self.error_class not in {"bot_check", "target_conflict"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1203,6 +1211,61 @@ def _record_fallback(
     )
 
 
+#: Targets being written by this process (target path -> video id), guarded by the lock.
+_placing_lock = threading.Lock()
+_placing: dict[str, str] = {}
+
+
+def _conflicting_owner(conn: sqlite3.Connection, video_id: str, target: Path) -> str | None:
+    """The other video Vibarr placed at ``target``, or ``None`` when it may be written.
+
+    The row's ``path`` is checked first, then the newest ``file_placed`` event, which exists
+    even when a crash hit before the row was updated.  A missing target has no owner.
+    """
+    if not os.path.lexists(target):
+        return None
+    row = conn.execute(
+        "SELECT video_id FROM video WHERE path = ? AND video_id <> ? LIMIT 1",
+        (str(target), video_id),
+    ).fetchone()
+    if row is not None:
+        return str(row["video_id"])
+    placed = conn.execute(
+        "SELECT video_id FROM event WHERE kind = 'file_placed' "
+        "AND json_extract(payload_json, '$.final_path') = ? ORDER BY id DESC LIMIT 1",
+        (str(target),),
+    ).fetchone()
+    if placed is None or placed["video_id"] is None or str(placed["video_id"]) == video_id:
+        return None
+    return str(placed["video_id"])
+
+
+def _conflict_error(owner: str, target: Path) -> DownloadError:
+    return DownloadError(
+        "target_conflict",
+        f"{target.name} already belongs to video {owner}; nothing was overwritten. "
+        "Ignore this video, or remove or relink the other one, then retry",
+    )
+
+
+@contextmanager
+def _claim_target(conn: sqlite3.Connection, video_id: str, target: Path) -> Iterator[None]:
+    """Reserve ``target`` while it is written; raise ``target_conflict`` if another owns it."""
+    key = str(target)
+    with _placing_lock:
+        owner = _placing.get(key)
+        if owner is None or owner == video_id:
+            owner = _conflicting_owner(conn, video_id, target)
+        if owner is not None:
+            raise _conflict_error(owner, target)
+        _placing[key] = video_id
+    try:
+        yield
+    finally:
+        with _placing_lock:
+            _placing.pop(key, None)
+
+
 def download_video(
     settings: Settings,
     conn: sqlite3.Connection,
@@ -1263,6 +1326,13 @@ def download_video(
         conn.commit()
         return DownloadOutcome(video_id=video.video_id, outcome="archived")
 
+    preview = resolve_target(settings, video)
+    if settings.nfo_profile != "plex-series" or preview.mode == "inline":
+        early_target = preview.directory / preview.filename
+        early_owner = _conflicting_owner(conn, video.video_id, early_target)
+        if early_owner is not None:
+            raise _conflict_error(early_owner, early_target)
+
     version = adapter.version()
     staged = _run_download(settings, video, adapter=adapter, ffmpeg_runner=ffmpeg_runner)
 
@@ -1271,8 +1341,9 @@ def download_video(
         video = load_video(conn, video.video_id)
     _record_fallback(conn, settings, video, plan)
     target = plan.directory / plan.filename
-    existed = storage.place_file(staged, target)
-    record_placement(conn, video, plan, target, created=existed)
+    with _claim_target(conn, video.video_id, target):
+        existed = storage.place_file(staged, target)
+        record_placement(conn, video, plan, target, created=existed)
 
     if plan.link_path is not None and plan.link_path != target:
         _place_symlink(conn, video, target, plan.link_path)
@@ -1364,26 +1435,57 @@ def _first_existing(staging: Path, video_id: str, suffixes: Iterable[str]) -> Pa
     return None
 
 
+def _link_conflict(
+    conn: sqlite3.Connection, video_id: str, target: Path, link_path: Path
+) -> str | None:
+    """Why ``link_path`` must be left alone, or ``None`` when it may be (re)created."""
+    if not link_path.is_symlink():
+        return "real_file" if link_path.exists() else None
+    destination = link_path.parent / os.readlink(link_path)
+    if destination == target:
+        return None
+    owner = _conflicting_owner(conn, video_id, destination)
+    return f"video {owner}" if owner is not None else None
+
+
 def _place_symlink(
     conn: sqlite3.Connection, video: VideoRecord, target: Path, link_path: Path
 ) -> None:
-    """Drop the inline-named symlink into the album directory (symlink mode)."""
+    """Drop the inline-named symlink into the album directory (symlink mode).
+
+    A real file, or a link to another video's file, at ``link_path`` is left alone.
+    """
     try:
         link_path.parent.mkdir(parents=True, exist_ok=True)
-        if link_path.is_symlink() or link_path.exists():
-            link_path.unlink()
-        link_path.symlink_to(target)
+        with _placing_lock:
+            reason = _link_conflict(conn, video.video_id, target, link_path)
+            if reason is None:
+                if link_path.is_symlink():
+                    link_path.unlink()
+                link_path.symlink_to(target)
     except OSError:
         logger.warning(
             "could not create the inline symlink",
             extra={"event": "symlink_failed", "video_id": video.video_id, "path": str(link_path)},
         )
+        reason = "os_error"
+    else:
+        if reason is not None:
+            logger.warning(
+                "inline symlink skipped: the name is taken",
+                extra={
+                    "event": "symlink_failed",
+                    "video_id": video.video_id,
+                    "path": str(link_path),
+                },
+            )
+    if reason is not None:
         storage.record_event(
             conn,
             kind="symlink_failed",
             artist_id=video.artist_id,
             video_id=video.video_id,
-            payload={"link_path": str(link_path), "target": str(target)},
+            payload={"link_path": str(link_path), "target": str(target), "reason": reason},
         )
         return
     storage.record_event(
@@ -1420,33 +1522,54 @@ def relink_move(settings: Settings, conn: sqlite3.Connection, video_id: str) -> 
     target = plan.directory / plan.filename
     if target == current:
         return None
-    _record_fallback(conn, settings, video, plan)
-    storage.move_placed_file(
-        settings,
-        conn,
-        current,
-        target,
-        artist_id=video.artist_id,
-        video_id=video_id,
-        reason="relink",
-    )
-    for suffix in (".nfo", "-thumb.jpg", ".info.json", ".description"):
-        old_sidecar = current.with_name(current.stem + suffix)
-        if not old_sidecar.is_file():
-            continue
-        try:
-            os.replace(old_sidecar, target.with_name(target.stem + suffix))
-        except OSError:
-            logger.warning(
-                "could not move sidecar after relink",
-                extra={"event": "sidecar_move_failed", "video_id": video_id},
+    obtained_status = "downloaded" if video.track_ref_id is not None else "unlinked"
+    try:
+        with _claim_target(conn, video_id, target):
+            _record_fallback(conn, settings, video, plan)
+            storage.move_placed_file(
+                settings,
+                conn,
+                current,
+                target,
+                artist_id=video.artist_id,
+                video_id=video_id,
+                reason="relink",
             )
-    record_placement(conn, video, plan, target, created=False)
+            for suffix in (".nfo", "-thumb.jpg", ".info.json", ".description"):
+                old_sidecar = current.with_name(current.stem + suffix)
+                if not old_sidecar.is_file():
+                    continue
+                try:
+                    os.replace(old_sidecar, target.with_name(target.stem + suffix))
+                except OSError:
+                    logger.warning(
+                        "could not move sidecar after relink",
+                        extra={"event": "sidecar_move_failed", "video_id": video_id},
+                    )
+            record_placement(conn, video, plan, target, created=False)
+    except DownloadError as exc:
+        storage.record_event(
+            conn,
+            kind="placement_conflict",
+            artist_id=video.artist_id,
+            video_id=video_id,
+            payload={"path": str(current), "target": str(target), "message": str(exc)},
+        )
+        conn.execute(
+            "UPDATE video SET status = ?, updated_at = ? WHERE video_id = ?",
+            (obtained_status, now_iso(), video_id),
+        )
+        conn.commit()
+        logger.warning(
+            "relink refused: the target belongs to another video",
+            extra={"event": "placement_conflict", "video_id": video_id, "path": str(current)},
+        )
+        return None
     conn.execute(
         "UPDATE video SET path = ?, status = ?, updated_at = ? WHERE video_id = ?",
         (
             str(target),
-            "downloaded" if video.track_ref_id is not None else "unlinked",
+            obtained_status,
             now_iso(),
             video_id,
         ),
