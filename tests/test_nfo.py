@@ -442,3 +442,59 @@ def test_write_artwork_in_the_series_profile_writes_only_the_episode_jpg(tmp_pat
     assert not (season / "fanart.jpg").exists()
     assert not (tmp_path / "Artist One" / "poster.jpg").exists()
     assert nfo.write_artwork(video, None, folder_art=True, profile="plex-series") == ()
+
+
+FORBIDDEN = "\x00\x08\x1b\ud800\ufffe"
+
+
+def test_every_nfo_document_drops_characters_xml_forbids() -> None:
+    meta = nfo.Metadata(
+        video_id=f"aaaaaaaaaa1{FORBIDDEN}",
+        title=f"Raw{FORBIDDEN}",
+        artist=f"Artist{FORBIDDEN} One",
+        song_title=f"Song{FORBIDDEN} One",
+        content_type="music_video",
+        album=f"Album{FORBIDDEN}",
+        label=f"Label{FORBIDDEN}",
+        director=f"Director{FORBIDDEN}",
+        summary=f"Plot{FORBIDDEN} text\t\U0001f3b5",
+        genres=(f"Live{FORBIDDEN}",),
+        channel=f"Channel{FORBIDDEN}",
+        episode_number=1,
+    )
+    show = nfo.ShowMeta(
+        artist_id=1,
+        artist_name=f"Artist{FORBIDDEN} One",
+        artist_mbid=f"mbid-1{FORBIDDEN}",
+        overview=f"Bio{FORBIDDEN}",
+        genres=(f"Live{FORBIDDEN}",),
+    )
+    kodi, plex, series, tvshow = (
+        ElementTree.fromstring(text.encode("utf-8"))
+        for text in (
+            nfo.nfo_xml(meta),
+            nfo.nfo_xml(meta, profile="plex"),
+            nfo.nfo_xml(meta, profile="plex-series"),
+            nfo.show_nfo_xml(show),
+        )
+    )
+    assert [doc.findtext("title") for doc in (kodi, plex, series)] == ["Song One"] * 3
+    assert [doc.findtext("uniqueid") for doc in (kodi, plex, series)] == ["aaaaaaaaaa1"] * 3
+    assert kodi.findtext("plot") == "Plot text\t\U0001f3b5"
+    assert kodi.findtext("genre") == "Live"
+    assert plex.findtext("set/name") == "Artist One"
+    assert tvshow.findtext("title") == "Artist One"
+    assert tvshow.findtext("genre") == "Live"
+    assert tvshow.findtext("uniqueid") == "mbid-1"
+
+
+def test_nfo_omits_an_element_left_empty_by_the_cleanup() -> None:
+    meta = nfo.Metadata(
+        video_id="aaaaaaaaaa1",
+        title="Raw",
+        artist="Artist One",
+        song_title="Song One",
+        content_type="music_video",
+        summary="\x08",
+    )
+    assert ElementTree.fromstring(nfo.nfo_xml(meta)).find("plot") is None

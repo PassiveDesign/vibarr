@@ -78,6 +78,10 @@ _CREDIT_RE: Final[re.Pattern[str]] = re.compile(
     r"buy|download|shop|tour|credits?)\b.*$"
 )
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+#: Everything outside the XML 1.0 ``Char`` production; no escaping makes these legal.
+_XML_FORBIDDEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,10 +142,14 @@ def clean_summary(description: str | None) -> str | None:
     return text[:MAX_SUMMARY_CHARS].rstrip()
 
 
+def _xml_text(value: object) -> str:
+    """``value`` as escaped element text, without the characters XML 1.0 forbids."""
+    return escape(_XML_FORBIDDEN_RE.sub("", str(value)))
+
+
 def _tag(name: str, value: object) -> str:
-    if value is None or value == "":
-        return ""
-    return f"  <{name}>{escape(str(value))}</{name}>\n"
+    text = "" if value is None else _xml_text(value)
+    return f"  <{name}>{text}</{name}>\n" if text else ""
 
 
 def movie_genres(meta: Metadata) -> tuple[str, ...]:
@@ -169,10 +177,10 @@ def movie_nfo_xml(meta: Metadata) -> str:
             lines.append(line.rstrip("\n"))
         if name == "year":
             for genre in movie_genres(meta):
-                lines.append(f"  <genre>{escape(genre)}</genre>")
+                lines.append(f"  <genre>{_xml_text(genre)}</genre>")
     if meta.artist:
-        lines.extend(("  <set>", f"    <name>{escape(meta.artist)}</name>", "  </set>"))
-    lines.append(f'  <uniqueid type="vibarr" default="true">{escape(meta.video_id)}</uniqueid>')
+        lines.extend(("  <set>", f"    <name>{_xml_text(meta.artist)}</name>", "  </set>"))
+    lines.append(f'  <uniqueid type="vibarr" default="true">{_xml_text(meta.video_id)}</uniqueid>')
     lines.append("</movie>")
     return "\n".join(lines) + "\n"
 
@@ -193,7 +201,7 @@ def episode_nfo_xml(meta: Metadata) -> str:
         line = _tag(name, value)
         if line:
             lines.append(line.rstrip("\n"))
-    lines.append(f'  <uniqueid type="vibarr" default="true">{escape(meta.video_id)}</uniqueid>')
+    lines.append(f'  <uniqueid type="vibarr" default="true">{_xml_text(meta.video_id)}</uniqueid>')
     lines.append("</episodedetails>")
     return "\n".join(lines) + "\n"
 
@@ -210,10 +218,11 @@ def show_nfo_xml(show: ShowMeta) -> str:
         if line:
             lines.append(line.rstrip("\n"))
     for genre in show.genres:
-        lines.append(f"  <genre>{escape(genre)}</genre>")
+        lines.append(f"  <genre>{_xml_text(genre)}</genre>")
     if show.artist_mbid:
         lines.append(
-            f'  <uniqueid type="musicbrainz" default="true">{escape(show.artist_mbid)}</uniqueid>'
+            '  <uniqueid type="musicbrainz" default="true">'
+            f"{_xml_text(show.artist_mbid)}</uniqueid>"
         )
     else:
         lines.append(
@@ -253,8 +262,8 @@ def _musicvideo_nfo_xml(meta: Metadata) -> str:
     )
     lines.append(body.rstrip("\n"))
     for genre in meta.genre_list():
-        lines.append(f"  <genre>{escape(genre)}</genre>")
-    lines.append(f'  <uniqueid type="youtube" default="true">{escape(meta.video_id)}</uniqueid>')
+        lines.append(f"  <genre>{_xml_text(genre)}</genre>")
+    lines.append(f'  <uniqueid type="youtube" default="true">{_xml_text(meta.video_id)}</uniqueid>')
     provenance = (
         ("source", meta.source_url),
         ("video_id", meta.video_id),
