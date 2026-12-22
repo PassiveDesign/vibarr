@@ -1,9 +1,9 @@
 """Structured JSON logs with ``job_id`` binding and secret redaction.
 
 Every record is a single JSON object.  Records carry the current ``job_id`` (``"-"`` when
-outside a job), the process role and any structured extras passed via ``extra=``.  A filter
-replaces the configured secret values with ``<redacted>`` before formatting, so a secret can
-never reach stdout, a log file or a CI log.
+outside a job), the process role and any structured extras passed via ``extra=``.  The configured
+secret values are replaced with ``<redacted>`` in the message (by the filter) and in the extras
+and the traceback (by the formatter), before the JSON is encoded, so they never reach a log line.
 """
 
 from __future__ import annotations
@@ -48,11 +48,24 @@ def job_context(job_id: str) -> Iterator[None]:
 
 
 def redact(text: str, secrets: Iterable[str]) -> str:
-    """Replace every non-empty secret value in ``text`` with ``<redacted>``."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, REDACTED)
+    """Replace every non-empty secret value in ``text`` with ``<redacted>``, longest first."""
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        text = text.replace(secret, REDACTED)
     return text
+
+
+def _redact_value(value: object, secrets: tuple[str, ...]) -> object:
+    """``value`` with secrets removed from every string in it; unknown types become strings."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {
+            redact(key, secrets) if isinstance(key, str) else key: _redact_value(item, secrets)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item, secrets) for item in value]
+    return redact(str(value), secrets)
 
 
 class RedactionFilter(logging.Filter):
@@ -68,13 +81,15 @@ class RedactionFilter(logging.Filter):
         message = redact(record.getMessage(), self._secrets)
         record.msg = message
         record.args = ()
-        if record.exc_info is not None and record.exc_text is not None:
-            record.exc_text = redact(record.exc_text, self._secrets)
         return True
 
 
 class JsonFormatter(logging.Formatter):
     """Render a log record as one JSON object per line."""
+
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        super().__init__()
+        self._secrets: tuple[str, ...] = tuple(secrets)
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, object] = {
@@ -82,15 +97,15 @@ class JsonFormatter(logging.Formatter):
             "level": record.levelname,
             "logger": record.name,
             "role": _role.get(),
-            "job_id": str(getattr(record, "job_id", _job_id.get())),
+            "job_id": redact(str(getattr(record, "job_id", _job_id.get())), self._secrets),
             "message": record.getMessage(),
         }
         for key, value in record.__dict__.items():
             if key in _STANDARD_ATTRS or key in payload:
                 continue
-            payload[key] = value
+            payload[key] = _redact_value(value, self._secrets)
         if record.exc_info is not None:
-            payload["exc_info"] = self.formatException(record.exc_info)
+            payload["exc_info"] = redact(self.formatException(record.exc_info), self._secrets)
         return json.dumps(payload, default=str, ensure_ascii=False)
 
 
@@ -107,7 +122,7 @@ def configure_logging(settings: object, *, stream: TextIO | None = None) -> logg
     log_level: str = getattr(settings, "log_level", "INFO")
 
     handler = logging.StreamHandler(stream if stream is not None else sys.stderr)
-    handler.setFormatter(JsonFormatter())
+    handler.setFormatter(JsonFormatter(secret_values))
     handler.addFilter(RedactionFilter(secret_values))
 
     root = logging.getLogger()

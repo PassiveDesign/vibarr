@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
+import sys
+from pathlib import Path
 
 import pydantic
 import pytest
@@ -17,7 +20,14 @@ from vibarr.config import (
     load_settings,
     startup_warnings,
 )
-from vibarr.log import REDACTED, JsonFormatter, RedactionFilter, job_context
+from vibarr.log import (
+    REDACTED,
+    JsonFormatter,
+    RedactionFilter,
+    configure_logging,
+    job_context,
+    redact,
+)
 
 
 def test_defaults() -> None:
@@ -289,3 +299,50 @@ def test_json_formatter_records_job_id_and_role() -> None:
     assert payload["role"] in {"cli", "api", "worker"}
     assert payload["level"] == "INFO"
     assert payload["ts"].endswith("Z")
+
+
+def test_json_formatter_redacts_extras_and_the_traceback() -> None:
+    secret = 'pa"ss\\word'
+    try:
+        raise RuntimeError(f"upstream said {secret}")
+    except RuntimeError:
+        record = logging.LogRecord(
+            "vibarr.test", logging.ERROR, __file__, 1, "failed", (), sys.exc_info()
+        )
+    record.__dict__.update(
+        error=f"bad {secret}",
+        nested={"urls": [f"http://x.test/?key={secret}"]},
+        path=Path(f"/config/{secret}"),
+        count=3,
+    )
+    payload = json.loads(JsonFormatter([secret]).format(record))
+    assert payload["error"] == f"bad {REDACTED}"
+    assert payload["nested"] == {"urls": [f"http://x.test/?key={REDACTED}"]}
+    assert payload["path"] == f"/config/{REDACTED}"
+    assert payload["count"] == 3
+    assert secret not in payload["exc_info"]
+    assert f"upstream said {REDACTED}" in payload["exc_info"]
+
+
+def test_redact_handles_a_secret_that_contains_another() -> None:
+    assert redact("key=abcdef", ["abc", "abcdef"]) == f"key={REDACTED}"
+
+
+def test_configured_handler_redacts_a_logged_exception() -> None:
+    secret = "s3cr3t-api-value"
+    root = logging.getLogger()
+    httpx_logger = logging.getLogger("httpx")
+    saved = (list(root.handlers), root.level, httpx_logger.level)
+    stream = io.StringIO()
+    try:
+        configure_logging(load_settings({"VIBARR_API_KEY": secret}), stream=stream)
+        try:
+            raise RuntimeError(f"upstream said {secret}")
+        except RuntimeError as exc:
+            logging.getLogger("vibarr.test").exception("call failed", extra={"error": str(exc)})
+    finally:
+        root.handlers[:] = saved[0]
+        root.setLevel(saved[1])
+        httpx_logger.setLevel(saved[2])
+    assert "call failed" in stream.getvalue()
+    assert secret not in stream.getvalue()
