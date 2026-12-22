@@ -60,8 +60,8 @@ def test_docs_are_off_and_api_routes_are_untouched(tmp_path: Path) -> None:
         assert client.get("/metrics").status_code == 401
 
 
-@pytest.mark.parametrize("password", ["", "secret"], ids=["no-password", "ui-password"])
-def test_interactive_docs_and_schema_are_not_served(tmp_path: Path, password: str) -> None:
-    with _client(tmp_path, VIBARR_UI_PASSWORD=password) as client:
+@pytest.mark.parametrize("pw", ["", "secret"], ids=["no-password", "ui-password"])
+def test_interactive_docs_and_schema_are_not_served(tmp_path: Path, pw: str) -> None:
+    with _client(tmp_path, VIBARR_UI_PASSWORD=pw) as client:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert client.get(path).status_code == 404, path
