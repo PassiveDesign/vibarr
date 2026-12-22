@@ -1,8 +1,7 @@
 """Command line entry point: ``python -m vibarr.cli <command>``.
 
-``serve``, ``migrate``, ``version``, ``sync-artists`` and ``resolve-channels`` are live at
-M1.  The remaining subcommands exist with their final names so later milestones only fill
-their bodies; until then they exit 2 and say which milestone implements them.
+Every subcommand registered in :func:`_build_parser` is implemented.  :func:`main` returns the
+command's exit code; argparse itself exits 2 on a usage error such as an unknown command.
 """
 
 from __future__ import annotations
