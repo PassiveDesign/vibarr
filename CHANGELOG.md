@@ -35,6 +35,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`/docs`, `/redoc` and `/openapi.json` are turned off** and answer 404. They were served without
   authentication, even with a UI password set.
 
+### Changed
+
+- **Documentation no longer claims per-artist settings are configurable.**
+
 ## [0.8.0] — 2026-12-20
 
 ### Added

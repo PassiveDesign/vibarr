@@ -86,7 +86,8 @@ never relies on that. Share files carry **no** token of any content type — the
 | `interview` | `-interview` | off |
 | `behind_the_scenes` | `-behindthescenes` | off |
 
-Per-artist switches live in `artist.content_types` (JSON). Detection comes from the upload title
+Per-artist switches live in `artist.content_types` (JSON) and are not configurable yet: no UI control or API
+route sets them. Detection comes from the upload title
 (`interview`, `behind the scenes`/`bts`, `concert`/`live at`, `lyric`) and only affects naming — the scoring
 penalties are independent and always apply.
 
