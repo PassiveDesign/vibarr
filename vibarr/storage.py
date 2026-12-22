@@ -196,7 +196,11 @@ def place_file(source: Path, target: Path) -> bool:
 
 
 def is_within(root: Path, path: Path) -> bool:
-    """True when ``path`` equals or lives under ``root`` (no symlink resolution)."""
+    """True when ``path`` equals or lives under ``root``, after resolving symlinks and ``..``.
+
+    Both sides are resolved, so a link or ``..`` that leads out of ``root`` is refused.  This
+    check guards deletes, renames and writes: do not replace it with a lexical comparison.
+    """
     try:
         return path.resolve(strict=False).is_relative_to(root.resolve(strict=False))
     except OSError:
