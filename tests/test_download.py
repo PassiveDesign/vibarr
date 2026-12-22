@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import time
 from collections.abc import Sequence
@@ -694,8 +695,10 @@ def test_orphaned_part_files_are_removed_before_the_sweep(tmp_path: Path) -> Non
     seed_library(conn, settings)
     album = album_dir(settings)
     album.mkdir(parents=True, exist_ok=True)
-    orphan = album / "stale-video.mp4.part"
+    orphan = album / ".vibarr-abcd1234.part"
     orphan.write_bytes(b"partial")
+    old = time.time() - storage.PART_MIN_AGE_S - 60
+    os.utime(orphan, (old, old))
     download.sweep(settings, conn)
     assert not orphan.exists()
     conn.close()
@@ -708,6 +711,20 @@ def test_reset_interrupted_requeues_downloading_rows(tmp_path: Path) -> None:
     assert download.reset_interrupted(conn) == 1
     row = conn.execute("SELECT status FROM video WHERE video_id = ?", (VIDEO_ID,)).fetchone()
     assert row is not None and row["status"] == "discovered"
+    conn.close()
+
+
+def test_reset_interrupted_skips_videos_with_a_running_job(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, status="downloading")
+    job_id = worker.enqueue(conn, "download", {"video_id": VIDEO_ID})
+    conn.execute("UPDATE job SET state = 'running' WHERE id = ?", (job_id,))
+    conn.commit()
+    assert download.reset_interrupted(conn) == 0
+    conn.execute("UPDATE job SET state = 'done' WHERE id = ?", (job_id,))
+    conn.commit()
+    assert download.reset_interrupted(conn) == 1
     conn.close()
 
 

@@ -1951,9 +1951,16 @@ def placed_count(conn: sqlite3.Connection, *, artist_ids: Sequence[int] | None =
 
 
 def reset_interrupted(conn: sqlite3.Connection) -> int:
-    """Move videos left ``downloading`` by a dead process back to ``discovered``."""
+    """Move videos left ``downloading`` by a dead process back to ``discovered``.
+
+    A video whose download job is ``running`` is left alone: a CLI sweep must not reset the
+    rows of a live service.
+    """
     cursor = conn.execute(
-        "UPDATE video SET status = 'discovered', updated_at = ? WHERE status = 'downloading'",
+        "UPDATE video SET status = 'discovered', updated_at = ? WHERE status = 'downloading' "
+        "AND NOT EXISTS (SELECT 1 FROM job WHERE job.type = 'download' "
+        "AND job.state = 'running' "
+        "AND job.payload_json LIKE '%\"video_id\": \"' || video.video_id || '\"%')",
         (now_iso(),),
     )
     conn.commit()

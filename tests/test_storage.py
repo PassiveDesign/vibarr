@@ -178,8 +178,10 @@ def test_cleanup_removes_orphan_parts_but_keeps_staging_and_fresh_files(tmp_path
     conn = connect(settings)
     album = settings.music_dir / "Artist One" / "Album One (2010)"
     album.mkdir(parents=True)
-    orphan = album / "half-video.mp4.part"
+    orphan = album / ".vibarr-abcd1234.part"
     orphan.write_bytes(b"partial")
+    old = time.time() - storage.PART_MIN_AGE_S - 60
+    os.utime(orphan, (old, old))
     staged = settings.staging_dir / "aaaaaaaaaa1" / "aaaaaaaaaa1.mp4.part"
     staged.parent.mkdir(parents=True)
     staged.write_bytes(b"partial")
@@ -254,12 +256,12 @@ def test_record_placement_writes_the_full_naming_input_payload(
 
 
 def test_remove_owned_file_deletes_partial_files_anywhere(tmp_path: Path) -> None:
-    """``*.part`` files are ours by construction, so the startup sweep may delete them."""
+    """Vibarr's own marked temps are ours wherever they are, so cleanup may delete them."""
     settings = make_settings(tmp_path)
     conn = connect(settings)
     album = settings.music_dir / "Artist One" / "Album One (2010)"
     album.mkdir(parents=True)
-    part = album / "Artist One - Song One-video.mp4.part"
+    part = album / ".vibarr-abcd1234.part"
     part.write_bytes(b"partial")
 
     result = storage.remove_owned_file(settings, conn, part, reason="orphan_part")
@@ -268,3 +270,72 @@ def test_remove_owned_file_deletes_partial_files_anywhere(tmp_path: Path) -> Non
     payload = conn.execute("SELECT payload_json FROM event WHERE kind = 'file_removed'").fetchone()
     assert '"rule": "partial"' in str(payload["payload_json"])
     conn.close()
+
+
+def _age_part(path: Path) -> None:
+    old = time.time() - storage.PART_MIN_AGE_S - 60
+    os.utime(path, (old, old))
+
+
+def test_cleanup_leaves_foreign_part_files_alone(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = connect(settings)
+    foreign = (
+        settings.music_dir / "Artist One" / "other-tool.flac.part",
+        settings.musicvideos_dir / "Artist One" / "other.mp4.part",
+    )
+    for path in foreign:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"someone else's")
+        _age_part(path)
+
+    assert storage.cleanup_partial_files(settings, conn) == ()
+    assert all(path.exists() for path in foreign)
+    conn.close()
+
+
+def test_cleanup_keeps_a_recent_vibarr_temp(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    album = settings.music_dir / "Artist One"
+    album.mkdir(parents=True)
+    part = album / ".vibarr-abcd1234.part"
+    part.write_bytes(b"partial")
+
+    storage.cleanup_partial_files(settings)
+    assert part.exists()
+    _age_part(part)
+    storage.cleanup_partial_files(settings)
+    assert not part.exists()
+
+
+def test_remove_owned_file_refuses_a_foreign_part_in_the_music_share(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    part = settings.music_dir / "Artist One" / "other-tool.flac.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"someone else's")
+
+    result = storage.remove_owned_file(settings, None, part, reason="orphan_part")
+    assert result.deleted is False
+    assert part.exists()
+
+
+def test_atomic_copy_uses_a_marked_unique_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "staged.mp4"
+    source.write_bytes(b"payload")
+    target = tmp_path / "out" / "video.mp4"
+    seen: list[Path] = []
+
+    def boom(src: object, dst: object) -> None:
+        seen.append(Path(str(src)))
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(storage.os, "replace", boom)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            storage.atomic_copy(source, target)
+
+    assert seen[0].name != seen[1].name
+    assert all(storage.is_vibarr_part(path.name) for path in seen)
+    assert list(target.parent.glob("*.part")) == []

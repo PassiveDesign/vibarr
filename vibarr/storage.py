@@ -1,25 +1,24 @@
 """Atomic file placement, staging cleanup and Vibarr's own-file deletion rules.
 
 Every byte the application produces is written through :func:`atomic_write` or
-:func:`atomic_copy`: the payload is written to a unique ``<final>.<random>.part`` temp name
-(for :func:`atomic_write`) or ``<final>.part`` (for :func:`atomic_copy`) in the *target*
-directory (same filesystem as the final path), fsynced, atomically renamed, then the
-directory is fsynced.  A final path is never written in place, so a crash leaves a ``.part``
+:func:`atomic_copy`: the payload is written to a unique ``.vibarr-<random>.part`` temp name in
+the *target* directory (same filesystem as the final path), fsynced, atomically renamed, then
+the directory is fsynced.  A final path is never written in place, so a crash leaves a temp
 file at worst — never a truncated video.
 
-Startup cleanup removes orphaned ``*.part`` files from the music and music-videos trees and
-staging entries older than seven days.  In-flight ``.part`` files inside ``.staging`` are kept
-on purpose: yt-dlp resumes them after a mid-queue restart (ASSUMPTIONS #7).  Every removal is
-logged and, when a connection is supplied, recorded as an ``event`` row.
+Startup cleanup removes orphaned ``.vibarr-*.part`` temps older than :data:`PART_MIN_AGE_S`
+from the music and music-videos trees, and staging entries older than seven days.  Other
+programs' ``*.part`` files are left alone.  In-flight ``.part`` files inside ``.staging`` are
+kept on purpose: yt-dlp resumes them after a mid-queue restart (ASSUMPTIONS #7).  Every removal
+is logged and, when a connection is supplied, recorded as an ``event`` row.
 
 **Deletion is opt-in and confined to files Vibarr created.**  Two kinds of file qualify, and
-nothing else: anything inside ``musicvideos`` / ``.staging`` (trees the tool creates), and any
-``*.part`` file anywhere — an in-flight artifact of this tool by construction, which is why the
-startup cleanup may sweep them out of the operator's album directories.  An album directory
-inside the music share is never ours, so deleting a *placed video* there is refused and the
-refusal is logged with its inputs.  A *relink move* may remove a video Vibarr itself placed
-(the row points at it) — the one placed file the tool is unambiguously allowed to delete, and
-it is logged with both paths.
+nothing else: anything inside ``musicvideos`` / ``.staging`` (trees the tool creates), and a
+temp carrying Vibarr's marked name anywhere — which is why the startup cleanup may sweep those
+out of the operator's album directories.  An album directory inside the music share is never
+ours, so deleting a *placed video* there is refused and the refusal is logged with its inputs.
+A *relink move* may remove a video Vibarr itself placed (the row points at it) — the one placed
+file the tool is unambiguously allowed to delete, and it is logged with both paths.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -44,6 +44,19 @@ STAGING_MAX_AGE_S: Final[int] = 7 * 24 * 60 * 60
 
 #: Copy chunk for placement; large enough that 1080p files move without syscall churn.
 COPY_CHUNK: Final[int] = 1024 * 1024
+
+#: Every temp file Vibarr writes beside a final path: ``.vibarr-<8 random chars>.part``.
+PART_PREFIX: Final[str] = ".vibarr-"
+PART_SUFFIX: Final[str] = ".part"
+_PART_RE: Final[re.Pattern[str]] = re.compile(r"\.vibarr-[a-z0-9_]{8}\.part")
+
+#: A younger temp may belong to a placement still running in another process.
+PART_MIN_AGE_S: Final[int] = 60 * 60
+
+
+def is_vibarr_part(name: str) -> bool:
+    """True for a temp name produced by :func:`atomic_write` / :func:`atomic_copy`."""
+    return _PART_RE.fullmatch(name) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,14 +136,14 @@ def _fsync_dir(directory: Path) -> None:
 def atomic_write(path: Path, data: bytes | str, *, mode: int = 0o644) -> Path:
     """Write ``data`` to ``path`` atomically; return the final path.
 
-    Each write gets its own ``<final>.<random>.part`` temp name in the target's directory
+    Each write gets its own ``.vibarr-<random>.part`` temp name in the target's directory
     (``tempfile.mkstemp`` opens it ``O_EXCL``), so two concurrent writers to the same target
     never share a temp file.  The temp file is removed on any failure; ``os.replace`` is the
     only exposure of the final path.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = data.encode("utf-8") if isinstance(data, str) else data
-    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".part", dir=path.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=PART_PREFIX, suffix=PART_SUFFIX, dir=path.parent)
     part = Path(tmp_name)
 
     try:
@@ -151,18 +164,19 @@ def atomic_write(path: Path, data: bytes | str, *, mode: int = 0o644) -> Path:
 
 
 def atomic_copy(source: Path, target: Path, *, mode: int = 0o644) -> bool:
-    """Copy ``source`` to ``target`` through ``<target>.part`` + ``os.replace``.
+    """Copy ``source`` to ``target`` through a unique ``.vibarr-*.part`` + ``os.replace``.
 
     Returns ``True`` when ``target`` already existed (the placement replaced a file), which is
     what the sweep reports as *changed* rather than *new*.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(target.name + ".part")
     existed = target.exists()
+    fd, tmp_name = tempfile.mkstemp(prefix=PART_PREFIX, suffix=PART_SUFFIX, dir=target.parent)
+    part = Path(tmp_name)
     try:
-        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
         try:
-            with source.open("rb") as reader, os.fdopen(fd, "wb", closefd=True) as writer:
+            with os.fdopen(fd, "wb", closefd=True) as writer, source.open("rb") as reader:
+                os.fchmod(writer.fileno(), mode)
                 shutil.copyfileobj(reader, writer, COPY_CHUNK)
                 writer.flush()
                 os.fsync(writer.fileno())
@@ -196,7 +210,7 @@ def owned_root(settings: Settings) -> Path:
 
 def _deletion_rule(settings: Settings, path: Path) -> str | None:
     """Why ``path`` may be deleted: ``partial``, ``owned`` — or ``None`` (refuse)."""
-    if path.name.endswith(".part"):
+    if is_vibarr_part(path.name):
         return "partial"
     if is_within(settings.musicvideos_dir, path) or is_within(settings.staging_dir, path):
         return "owned"
@@ -302,8 +316,8 @@ def _record_removal(conn: sqlite3.Connection | None, removal: Removal) -> None:
     )
 
 
-def _iter_part_files(root: Path) -> list[Path]:
-    """Every orphaned ``*.part`` under ``root`` except those inside ``.staging``."""
+def _iter_part_files(root: Path, *, cutoff: float) -> list[Path]:
+    """Vibarr's own temps under ``root`` modified before ``cutoff``, except in ``.staging``."""
     if not root.is_dir():
         return []
     found: list[Path] = []
@@ -312,17 +326,26 @@ def _iter_part_files(root: Path) -> list[Path]:
         dirnames[:] = [
             name for name in dirnames if name != ".staging" and not (current / name).is_symlink()
         ]
-        found.extend(current / name for name in filenames if name.endswith(".part"))
+        for name in filenames:
+            if not is_vibarr_part(name):
+                continue
+            try:
+                modified = (current / name).stat(follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+            if modified < cutoff:
+                found.append(current / name)
     return found
 
 
 def cleanup_partial_files(
     settings: Settings, conn: sqlite3.Connection | None = None
 ) -> tuple[Removal, ...]:
-    """Delete orphaned ``.part`` files and staging entries older than seven days.
+    """Delete orphaned ``.vibarr-*.part`` temps and staging entries older than seven days.
 
-    Everything goes through :func:`remove_owned_file`, so each removal is logged and recorded
-    as an ``event`` row with the rule that allowed it.
+    A temp younger than :data:`PART_MIN_AGE_S` is kept.  Everything goes through
+    :func:`remove_owned_file`, so each removal is logged and recorded as an ``event`` row with
+    the rule that allowed it.
     """
     removals: list[Removal] = []
 
@@ -330,7 +353,7 @@ def cleanup_partial_files(
         (settings.music_dir, "orphan_part"),
         (settings.musicvideos_dir, "orphan_part"),
     ):
-        for part in _iter_part_files(root):
+        for part in _iter_part_files(root, cutoff=time.time() - PART_MIN_AGE_S):
             result = remove_owned_file(settings, conn, part, reason=reason)
             if result.deleted:
                 removals.append(Removal(part, reason))

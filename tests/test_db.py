@@ -66,8 +66,10 @@ def test_atomic_write_leaves_no_part_file(tmp_path: object) -> None:
 def test_cleanup_removes_orphans_and_stale_staging(settings: Settings) -> None:
     album_dir = settings.music_dir / "Artist One" / "Album One"
     album_dir.mkdir(parents=True)
-    orphan = album_dir / "Artist One - Album One - 01 - Song.flac.part"
+    orphan = album_dir / ".vibarr-abcd1234.part"
     orphan.write_bytes(b"partial")
+    old = time.time() - storage.PART_MIN_AGE_S - 60
+    os.utime(orphan, (old, old))
     keep = album_dir / "Artist One - Album One - 01 - Song.flac"
     keep.write_bytes(b"audio")
 
@@ -94,8 +96,10 @@ def test_cleanup_records_file_removed_events(settings: Settings) -> None:
     db.migrate(settings.db_path)
     album_dir = settings.musicvideos_dir / "Artist One"
     album_dir.mkdir(parents=True)
-    orphan = album_dir / "video.mp4.part"
+    orphan = album_dir / ".vibarr-abcd1234.part"
     orphan.write_bytes(b"partial")
+    old = time.time() - storage.PART_MIN_AGE_S - 60
+    os.utime(orphan, (old, old))
 
     conn = db.connect(settings.db_path)
     try:
