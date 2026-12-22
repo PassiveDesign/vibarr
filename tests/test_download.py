@@ -2261,3 +2261,39 @@ def test_cli_sweep_does_not_count_its_own_job(
     assert result["state"] == "done"
     assert result["new"] == 1
     assert result["queued"] == 0
+
+
+def test_archive_hit_in_a_claimed_job_marks_the_video_failed(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    settings.config_dir.mkdir(parents=True, exist_ok=True)
+    settings.archive_path.write_text(f"youtube {VIDEO_ID}\n", encoding="utf-8")
+    download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    [(job_id, video_id)] = download._claimed_download_jobs(conn, 1)
+
+    outcome = download._run_claimed_job(
+        settings, job_id, video_id, adapter=None, ffmpeg_runner=None, imvdb_adapter=None
+    )
+
+    assert outcome.outcome == "archived"
+    row = conn.execute(
+        "SELECT status, error_message FROM video WHERE video_id = ?", (VIDEO_ID,)
+    ).fetchone()
+    assert row["status"] == "failed"
+    assert row["error_message"] == download.ARCHIVE_HIT_HELP
+    job = conn.execute("SELECT state FROM job WHERE id = ?", (job_id,)).fetchone()
+    assert job["state"] == "done"
+
+
+def test_remove_from_archive_drops_only_that_entry(tmp_path: Path) -> None:
+    archive = tmp_path / "download_archive.txt"
+    archive.write_bytes(b"youtube aaaaaaaaaa1\nyoutube aaaaaaaaaa2\nyoutube aaaaaaaaaa3\n")
+
+    assert download.remove_from_archive(archive, "aaaaaaaaaa2") is True
+    expected = b"youtube aaaaaaaaaa1\nyoutube aaaaaaaaaa3\n"
+    assert archive.read_bytes() == expected
+    assert download.remove_from_archive(archive, "aaaaaaaaaa2") is False
+    assert download.remove_from_archive(archive, "") is False
+    assert archive.read_bytes() == expected
+    assert download.remove_from_archive(tmp_path / "missing.txt", "aaaaaaaaaa1") is False

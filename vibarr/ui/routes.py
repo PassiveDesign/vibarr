@@ -293,7 +293,9 @@ async def problems_retry_form(request: Request, video_id: str) -> RedirectRespon
     view = await form_value(request, "view")
     artist_id = await form_value(request, "artist_id")
     error_class = await form_value(request, "error_class")
-    routes_videos.retry_video(get_db(request), video_id, actor="user")
+    routes_videos.retry_video(
+        get_db(request), video_id, settings=get_settings(request), actor="user"
+    )
     return RedirectResponse(
         url=_problems_url(view, artist_id, error_class), status_code=status.HTTP_303_SEE_OTHER
     )
@@ -469,7 +471,7 @@ def resume_jobs_form(request: Request) -> RedirectResponse:
 @router.post("/jobs/{job_id}/retry", dependencies=[Depends(require_ui_auth)])
 def retry_job_form(request: Request, job_id: int) -> RedirectResponse:
     """Grant one more attempt to a failed job."""
-    routes_queue.retry_job(get_db(request), job_id, actor="user")
+    routes_queue.retry_job(get_db(request), job_id, settings=get_settings(request), actor="user")
     return RedirectResponse(url="/ui/jobs", status_code=status.HTTP_303_SEE_OTHER)
 
 

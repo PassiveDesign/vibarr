@@ -21,7 +21,8 @@ from pydantic import BaseModel, ConfigDict
 
 from vibarr import download, storage, worker
 from vibarr.adapters.ytdlp import terminate_active
-from vibarr.api.deps import get_db, require_api_key
+from vibarr.api.deps import get_db, get_settings, require_api_key
+from vibarr.config import Settings
 
 logger = logging.getLogger("vibarr.api.queue")
 
@@ -91,7 +92,9 @@ def _event(
     )
 
 
-def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") -> dict[str, object]:
+def retry_job(
+    conn: sqlite3.Connection, job_id: int, *, settings: Settings, actor: str = "user"
+) -> dict[str, object]:
     """Re-queue a ``failed``/``dead`` job granting exactly one more attempt."""
     row = _job_row(conn, job_id)
     state = str(row["state"])
@@ -104,6 +107,10 @@ def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") -> 
     priority = int(row["priority"])
     payload = _payload(row["payload_json"])
     video_id = payload.get("video_id")
+    # Before any database write: the pool can claim the job as soon as it is queued.
+    archive_removed = False
+    if str(row["type"]) == "download" and isinstance(video_id, str):
+        archive_removed = download.remove_from_archive(settings.archive_path, video_id)
     if str(row["type"]) == "download" and isinstance(video_id, str):
         video_row = conn.execute(
             "SELECT content_class FROM video WHERE video_id = ?", (video_id,)
@@ -123,7 +130,12 @@ def retry_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") -> 
         conn,
         "job_retried",
         job_id,
-        {"actor": actor, "attempts": attempts, "max_attempts": attempts + 1},
+        {
+            "actor": actor,
+            "attempts": attempts,
+            "max_attempts": attempts + 1,
+            "archive_removed": archive_removed,
+        },
     )
     conn.commit()
     return job_payload(_job_row(conn, job_id))
@@ -216,7 +228,7 @@ def resume_queue(request: Request) -> dict[str, object]:
 @router.post("/queue/{job_id}/retry", dependencies=PROTECTED)
 def retry_queue_job(request: Request, job_id: int) -> dict[str, object]:
     """Re-queue one failed/dead job with exactly one more attempt."""
-    return retry_job(get_db(request), job_id, actor="user")
+    return retry_job(get_db(request), job_id, settings=get_settings(request), actor="user")
 
 
 @router.post("/queue/{job_id}/cancel", dependencies=PROTECTED)

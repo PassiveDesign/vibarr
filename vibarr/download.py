@@ -30,6 +30,7 @@ different ``player_client``; see :data:`FALLBACK_PLAYER_CLIENT`.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -176,6 +177,12 @@ BOT_CHECK_HELP: Final[str] = (
     "the job"
 )
 
+#: Stored on a video whose id is in the archive while no file exists for it.
+ARCHIVE_HIT_HELP: Final[str] = (
+    "the download archive already lists this video but Vibarr has no file for it; "
+    "Retry removes the archive entry and downloads it again"
+)
+
 ARCHIVE_SKIP_MARKER: Final[str] = "has already been recorded in the archive"
 _ERROR_EXCERPT_CHARS: Final[int] = 500
 
@@ -320,6 +327,33 @@ def archive_contains(archive_path: Path, video_id: str) -> bool:
             return any(line.strip().endswith(video_id) for line in handle)
     except OSError:
         return False
+
+
+def remove_from_archive(archive_path: Path, video_id: str) -> bool:
+    """Drop ``video_id`` from yt-dlp's download archive; True when an entry was removed.
+
+    The file is edited in place under the same ``flock`` yt-dlp takes to append, so an entry
+    written by a running download is never lost.  Matching mirrors :func:`archive_contains`.
+    """
+    if not video_id:
+        return False
+    try:
+        handle = archive_path.open("r+b")
+    except FileNotFoundError:
+        return False
+    suffix = video_id.encode("utf-8")
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        lines = handle.readlines()
+        kept = [line for line in lines if not line.strip().endswith(suffix)]
+        if len(kept) == len(lines):
+            return False
+        handle.seek(0)
+        handle.writelines(kept)
+        handle.truncate()
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
 
 
 def pot_provider_extractor_arg(settings: Settings) -> str:
@@ -1328,7 +1362,7 @@ def download_video(
             "video listed in the download archive but not staged; not re-fetching",
             extra={"event": "archive_skip", "video_id": video.video_id},
         )
-        conn.commit()
+        record_failure(conn, video.video_id, None, ARCHIVE_HIT_HELP)
         return DownloadOutcome(video_id=video.video_id, outcome="archived")
 
     preview = resolve_target(settings, video)

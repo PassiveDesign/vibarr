@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from m3_fixtures import connect, m3_settings, seed_library
 
-from vibarr import db, scheduler, worker
+from vibarr import db, download, scheduler, worker
 from vibarr.api.app import create_app
 from vibarr.config import Settings
 
@@ -353,3 +353,37 @@ def test_check_now_sweep_and_retry_enqueue_official_videos_at_priority_10(
         response = client.post(f"/api/videos/{video_id}/retry", headers=auth())
         assert response.status_code == 200
     assert latest_priorities() == {"aaaaaaaaaa1": 0, "aaaaaaaaaa2": 10}
+
+
+@pytest.mark.parametrize("via", ["video", "job"])
+def test_retry_removes_the_archive_entry_and_refetches(client: TestClient, via: str) -> None:
+    settings: Settings = client.app.state.settings
+    settings.config_dir.mkdir(parents=True, exist_ok=True)
+    settings.archive_path.write_text("youtube aaaaaaaaaa1\nyoutube aaaaaaaaaa2\n", encoding="utf-8")
+    conn = db_conn(client)
+    try:
+        conn.execute("UPDATE video SET status = 'failed' WHERE video_id = 'aaaaaaaaaa1'")
+        url = "/api/videos/aaaaaaaaaa1/retry"
+        if via == "job":
+            job_id = worker.enqueue(conn, "download", {"video_id": "aaaaaaaaaa1"})
+            conn.execute("UPDATE job SET state = 'dead', attempts = 1 WHERE id = ?", (job_id,))
+            url = f"/api/queue/{job_id}/retry"
+        conn.commit()
+
+        assert client.post(url, headers=auth()).status_code == 200
+
+        assert settings.archive_path.read_text(encoding="utf-8") == "youtube aaaaaaaaaa2\n"
+        event = conn.execute(
+            "SELECT payload_json FROM event WHERE kind = ?", (f"{via}_retried",)
+        ).fetchone()
+        assert json.loads(str(event["payload_json"]))["archive_removed"] is True
+
+        [(claimed_id, video_id)] = download._claimed_download_jobs(conn, 1)
+        outcome = download._run_claimed_job(
+            settings, claimed_id, video_id, adapter=None, ffmpeg_runner=None, imvdb_adapter=None
+        )
+        assert outcome.outcome == "new"
+        row = conn.execute("SELECT status FROM video WHERE video_id = ?", (video_id,)).fetchone()
+        assert row["status"] == "downloaded"
+    finally:
+        conn.close()

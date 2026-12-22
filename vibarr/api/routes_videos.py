@@ -312,7 +312,7 @@ _RETRYABLE_STATUSES: tuple[str, ...] = ("failed", "ignored")
 
 
 def retry_video(
-    conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+    conn: sqlite3.Connection, video_id: str, *, settings: Settings, actor: str = "user"
 ) -> dict[str, object]:
     """Queue a failed or ignored video again as a fresh download job (operator action)."""
     row = video_row(conn, video_id)
@@ -322,6 +322,8 @@ def retry_video(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"only failed or ignored videos can be retried (status is {current!r})",
         )
+    # Before any database write: the pool can claim the job as soon as it is queued.
+    archive_removed = download_engine.remove_from_archive(settings.archive_path, video_id)
     existing = download_engine.pending_download_job(conn, video_id)
     if existing is not None:
         job_id, job_created = existing, False
@@ -355,6 +357,7 @@ def retry_video(
             ),
             "job_id": job_id,
             "job_created": job_created,
+            "archive_removed": archive_removed,
         },
     )
     conn.commit()
@@ -508,7 +511,7 @@ def post_relink(request: Request, video_id: str, body: RelinkRequest) -> dict[st
 @router.post("/videos/{video_id}/retry")
 def post_retry(request: Request, video_id: str) -> dict[str, object]:
     """Retry a failed or ignored video: a fresh download job and cleared failure fields."""
-    return retry_video(get_db(request), video_id, actor="user")
+    return retry_video(get_db(request), video_id, settings=get_settings(request), actor="user")
 
 
 @router.post("/videos/{video_id}/ignore")
