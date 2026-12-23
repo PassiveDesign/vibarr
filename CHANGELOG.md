@@ -42,6 +42,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose file is in place keeps its status on Approve and Reject, and becomes `downloaded` on Relink
   even when its file does not move. Videos affected before this fix are not repaired automatically;
   see `docs/troubleshooting.md`.
+- **Discovery for a second artist no longer overwrites your Approve or Reject.** When two artists
+  share a video, a decision made under one of them now holds for both, and the video stays with
+  that artist. Decisions overwritten before this fix are not restored; see
+  `docs/troubleshooting.md`.
 
 ### Changed
 

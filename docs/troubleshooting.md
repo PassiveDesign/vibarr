@@ -52,6 +52,7 @@ will fail with a clear error.
 | `ytmusicapi` failures | YouTube Music throttles automated clients | discovery is cached per sweep; re-run later. Channel enumeration and search are independent fallbacks |
 | A high-scoring candidate is pending with an `official_lyric` / `official_audio` / `official_visualizer` / `live` / `unmarked` chip instead of auto (log event `candidate_held`) | Owner decision A: only `official_music_video` auto-accepts; anything else that would have auto-accepted is held in review with its class stored | Approve it on `/ui/review` (the row downloads with the default naming). Per-artist class opt-in is not configurable yet |
 | Log line `probe_failed` / a row with `probed_at` but no `probed_title` that was held `pending` | the oEmbed title probe failed (timeout, 4xx, network) — discovery never fails on a probe; the stored title decides under the same rule | Nothing to fix: the row is held unless its stored title is an official music video, and a failed probe is cached (`probed_at` set) so it is not retried; approve it in review if it is wanted |
+| A video you rejected is back, under another artist | an older version let a second artist's discovery overwrite the decision | click **Reject** again on `/ui/videos`; the decision now holds for every artist |
 
 ---
 

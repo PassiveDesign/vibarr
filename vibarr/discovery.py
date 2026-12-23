@@ -725,6 +725,15 @@ def _screen_candidate(
     return classification, policy, probed_title, probed_at
 
 
+def _decided_by_user(conn: sqlite3.Connection, video_id: str) -> bool:
+    """True when a human approved or rejected this video under any artist."""
+    row = conn.execute(
+        "SELECT 1 FROM candidate WHERE video_id = ? AND decided_by = 'user' LIMIT 1",
+        (video_id,),
+    ).fetchone()
+    return row is not None
+
+
 def _persist(
     conn: sqlite3.Connection,
     *,
@@ -741,9 +750,10 @@ def _persist(
 ) -> str:
     """Store the candidate + video rows; return ``inserted``/``updated``/``preserved``.
 
-    The candidate row is always written/updated.  A video row whose status is in
-    ``PRESERVED_STATUSES`` keeps its status and decision — the candidate refresh never
-    resets a placed (or, later, failed/ignored) video back to ``discovered``.
+    The candidate row is written/updated unless a human decided it.  An existing video row is
+    left alone when its status is in ``PRESERVED_STATUSES`` or when a human decided the video
+    under any artist: the row is shared, so another artist's scan must not replace the
+    decision or the owner.
     """
     now = _now()
     signals_json = json.dumps(
@@ -837,7 +847,11 @@ def _persist(
     video_existing = conn.execute(
         "SELECT status FROM video WHERE video_id = ?", (candidate.video_id,)
     ).fetchone()
-    if video_existing is not None and str(video_existing["status"]) in PRESERVED_STATUSES:
+    if video_existing is not None and (
+        str(video_existing["status"]) in PRESERVED_STATUSES
+        or _decided_by_user(conn, candidate.video_id)
+    ):
+        # One video row serves every artist: a human decision under any of them holds.
         return outcome
     if video_existing is None:
         conn.execute(

@@ -527,6 +527,10 @@ were open, what was decided, and what it costs. The three decisions the brief se
     status; Relink sets `downloaded` in the same update as the track link, before any file moves. No migration.
     Cost: a rejected video whose file is in place stays in the library, as entry 40 intends, and rows that lost
     the state earlier are not repaired. In `symlink` mode Relink still creates no link in the album folder.
+76. **A human decision on a video holds for every artist.** A video has one row and one owner, so discovery
+    leaves the row alone once a person has approved or rejected it under any artist. No migration. Cost: such a
+    video cannot move to another artist, its stored score and titles are no longer refreshed, and decisions
+    overwritten earlier are not restored. A video nobody has decided still goes to the artist discovered last.
 
 ---
 

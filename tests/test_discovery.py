@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
 
-from vibarr import db, discovery, scoring
+from vibarr import db, discovery, download, scoring
 from vibarr.adapters.imvdb import ImvdbAdapter
 from vibarr.adapters.ytmusic import YtMusicAdapter
+from vibarr.api import routes_videos
 from vibarr.config import Settings
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -872,3 +873,56 @@ def test_rescreening_never_overrides_an_approved_or_rejected_human_decision(
     assert str(videos(conn)["aaaaaaaaaa6"]["decision"]) == "rejected"
     assert videos(conn)["aaaaaaaaaa2"]["decision"] is None
     assert report.unchanged >= 2
+
+
+def _seed_second_artist(conn: sqlite3.Connection) -> None:
+    """A second artist on the same channel, with its own track for the shared video."""
+    seed_artist(conn, artist_id=2, name="Artist Two")
+    seed_channel(conn, 2)
+    seed_track(conn, 201, 2, "Song One")
+    conn.commit()
+
+
+@pytest.mark.parametrize(
+    ("decide", "decision"),
+    [
+        pytest.param(routes_videos.approve_video, "approved", id="approve"),
+        pytest.param(routes_videos.reject_video, "rejected", id="reject"),
+    ],
+)
+def test_a_second_artist_never_overwrites_a_human_decision(
+    seeded: tuple[sqlite3.Connection, Settings],
+    decide: Callable[..., dict[str, object]],
+    decision: str,
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1))
+    discovery.discover_artist(settings, conn, 1, sources=sources)
+    decide(conn, "aaaaaaaaaa1")
+    decided = dict(videos(conn)["aaaaaaaaaa1"])
+    assert (decided["artist_id"], decided["decision"]) == (1, decision)
+
+    _seed_second_artist(conn)
+    # the second pass of artist 2 takes the "unchanged" path, the last one is the owner's
+    for artist_id in (2, 2, 1):
+        discovery.discover_artist(settings, conn, artist_id, sources=sources)
+        assert dict(videos(conn)["aaaaaaaaaa1"]) == decided
+
+    downloadable = {record.video_id for record in download.downloadable_videos(conn)}
+    assert ("aaaaaaaaaa1" in downloadable) is (decision == "approved")
+    # artist 2 still records its own automatic result
+    second = conn.execute(
+        "SELECT status, decided_by FROM candidate WHERE artist_id = 2 AND video_id = 'aaaaaaaaaa1'"
+    ).fetchone()
+    assert (second["status"], second["decided_by"]) == ("auto", "auto")
+
+
+def test_a_video_without_a_human_decision_still_follows_the_last_artist(
+    seeded: tuple[sqlite3.Connection, Settings],
+) -> None:
+    conn, settings = seeded
+    sources = discovery.DiscoverySources(ytmusic=YtMusicAdapter(FakeYTMusic(), attempts=1))
+    _seed_second_artist(conn)
+    discovery.discover_artists(settings, conn, [1, 2], sources=sources)
+    video = videos(conn)["aaaaaaaaaa1"]
+    assert (video["artist_id"], video["track_ref_id"], video["decision"]) == (2, 201, "auto")
