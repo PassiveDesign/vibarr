@@ -523,6 +523,10 @@ were open, what was decided, and what it costs. The three decisions the brief se
     may get a second row, and so may one that returns to Lidarr with a new id when either side has no MBID or the
     MBID changed. Rows merged earlier are not repaired. Two artists with the same name still share one folder in
     the music-videos share, and under `plex-series` both number their episodes from `S01E01`.
+75. **Approve, Reject and Relink never take "obtained" away from a placed video.** Approve and Reject keep its
+    status; Relink sets `downloaded` in the same update as the track link, before any file moves. No migration.
+    Cost: a rejected video whose file is in place stays in the library, as entry 40 intends, and rows that lost
+    the state earlier are not repaired. In `symlink` mode Relink still creates no link in the album folder.
 
 ---
 

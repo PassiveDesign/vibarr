@@ -145,8 +145,9 @@ def _decide(
     new_status = "discovered" if decision == "approved" else "rejected"
     with db.transaction(conn):
         conn.execute(
-            "UPDATE video SET decision = ?, status = CASE WHEN status = 'downloaded' "
-            "THEN status ELSE ? END, updated_at = ? WHERE video_id = ?",
+            "UPDATE video AS v SET decision = ?, status = CASE WHEN v.status = 'downloaded' "
+            f"OR {library.OBTAINED_SQL} THEN v.status ELSE ? END, updated_at = ? "
+            "WHERE v.video_id = ?",
             (decision, new_status, now, video_id),
         )
         cancelled: dict[str, int] = {}
@@ -198,9 +199,10 @@ def relink_video(
 ) -> dict[str, object]:
     """Link an unlinked video to a track of the same artist and re-place its file.
 
-    The row update is identical to M2; the M3 addition is that an *already placed* file is
-    moved from the global layout into the inline layout under the atomic rule (§M3.2), so the
-    filename finally matches the track it now belongs to.
+    A placed video becomes ``downloaded`` in the same update, so it stays obtained whether or
+    not its file moves.  An *already placed* file is then moved from the global layout into the
+    inline layout under the atomic rule (§M3.2), so the filename finally matches the track it
+    now belongs to.
     """
     row = video_row(conn, video_id)
     track = conn.execute(
@@ -233,9 +235,10 @@ def relink_video(
     old_track_ref_id = int(row["track_ref_id"]) if row["track_ref_id"] is not None else None
     with db.transaction(conn):
         conn.execute(
-            "UPDATE video SET track_ref_id = ?, match_confidence = ?, version_note = ?, "
-            "status = CASE WHEN status = 'unlinked' THEN 'discovered' ELSE status END, "
-            "updated_at = ? WHERE video_id = ?",
+            "UPDATE video AS v SET track_ref_id = ?, match_confidence = ?, version_note = ?, "
+            f"status = CASE WHEN {library.OBTAINED_SQL} THEN 'downloaded' "
+            "WHEN v.status = 'unlinked' THEN 'discovered' ELSE v.status END, "
+            "updated_at = ? WHERE v.video_id = ?",
             (track_ref_id, confidence, "relinked by user", now, video_id),
         )
         conn.execute(

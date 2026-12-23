@@ -93,6 +93,8 @@ dead again — that is deliberate, so a permanently broken video cannot loop.
 | Episode numbers have a gap | a placement that was assigned a number and then failed/collided keeps it | expected; Plex tolerates gaps |
 | `nfo-refresh` says `VIBARR_NFO_PROFILE=plex-series needs the Season 01 layout` | the share is still flat (v0.6.x layout) | run `python -m vibarr.cli upgrade-share` first |
 | Artist renamed and the show folder name did not change | the show folder name comes from the artist name at placement time | re-run `upgrade-share` to move/rename into the new show folder (numbers stay with the videos) |
+| A video's file is in place, but the library does not show it as obtained | an older version lost the state on Approve, Reject or Relink | click **Approve** on `/ui/videos` if it is not approved yet, then run **Check now** on `/ui/jobs`: the existing file is found and nothing is downloaded again. The artist must be enabled and below its `max_videos` limit, the video's content type must be enabled for the artist, and for a tracks-only artist the video must be linked to a track |
+| Relink in `symlink` mode created no link in the album folder | links are only created when a video is downloaded | known limit; the file in the share and the track link in Vibarr are correct |
 
 The dry-run page (`/ui/dryrun`) prints the exact filename and absolute path for every pending video in every
 mode. If a sweep would do something surprising, look there first — it cannot disagree with the writer, because

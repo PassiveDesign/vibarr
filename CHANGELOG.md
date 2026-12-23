@@ -38,6 +38,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   MBIDs or the Lidarr ids differ, and the second artist gets its own row. For artists merged before
   this fix, the next Lidarr sync separates the tracks; channels, candidates and videos collected
   until then stay on the old row and need a manual check.
+- **Approve, Reject and Relink no longer drop a placed video from "obtained".** An `unlinked` video
+  whose file is in place keeps its status on Approve and Reject, and becomes `downloaded` on Relink
+  even when its file does not move. Videos affected before this fix are not repaired automatically;
+  see `docs/troubleshooting.md`.
 
 ### Changed
 
