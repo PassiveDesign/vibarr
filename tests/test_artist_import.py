@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from vibarr import db, sync, worker
 from vibarr.adapters.base import AdapterError
-from vibarr.adapters.lidarr import LidarrAdapter
+from vibarr.adapters.lidarr import LidarrAdapter, LidarrAlbum, LidarrArtist, LidarrTrack
 from vibarr.adapters.plex import PlexAdapter
 from vibarr.api.app import create_app
 from vibarr.config import Settings, load_settings
@@ -377,4 +377,158 @@ def test_plex_pass_does_not_re_enable_an_artist_lidarr_disabled(tmp_path: Path) 
     artist_id = _upsert(conn, monitored=False)
     assert _upsert(conn, monitored=True, has_track_files=None) == artist_id
     assert _enabled(conn, artist_id) == 0
+    conn.close()
+
+
+class NamesakeLidarr(LidarrAdapter):
+    """Two different artists called ``Same Name`` with one track each."""
+
+    def __init__(self) -> None:
+        """No transport: every read below is answered from memory."""
+
+    def artists(self) -> tuple[LidarrArtist, ...]:
+        return tuple(
+            LidarrArtist(
+                id=number,
+                name="Same Name",
+                mbid=f"fixture-mbid-{number}",
+                sort_name=None,
+                monitored=True,
+                overview=None,
+                links=(),
+                track_file_count=1,
+            )
+            for number in (1, 2)
+        )
+
+    def tracks(self, artist_id: int) -> tuple[LidarrTrack, ...]:
+        return (
+            LidarrTrack(
+                id=artist_id * 10,
+                artist_id=artist_id,
+                album_id=None,
+                mbid=None,
+                title=f"Track {artist_id}",
+                duration_ms=None,
+                absolute_track_number=1,
+                has_file=True,
+                track_file_id=artist_id * 10,
+                path=f"/music/Same Name/Album {artist_id}/01 - Track {artist_id}.flac",
+            ),
+        )
+
+    def albums(self, artist_id: int) -> dict[int, LidarrAlbum]:
+        return {}
+
+
+def _upsert_namesake(
+    conn: sqlite3.Connection,
+    *,
+    mbid: str | None = None,
+    lidarr_artist_id: int | None = None,
+    plex_rating_key: str | None = None,
+) -> int:
+    artist_id, _ = sync.upsert_artist(
+        conn,
+        name="Same Name",
+        mbid=mbid,
+        sort_name=None,
+        lidarr_artist_id=lidarr_artist_id,
+        plex_rating_key=plex_rating_key,
+        monitored=True,
+        overview=None,
+        has_track_files=None,
+        skip_without_tracks=False,
+    )
+    return artist_id
+
+
+def _artist_ids(conn: sqlite3.Connection) -> dict[tuple[str | None, int | None], int]:
+    rows = conn.execute("SELECT id, mbid, lidarr_artist_id FROM artist").fetchall()
+    return {(row["mbid"], row["lidarr_artist_id"]): int(row["id"]) for row in rows}
+
+
+def _track_owners(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT t.title, a.mbid FROM track_ref t JOIN artist a ON a.id = t.artist_id"
+    ).fetchall()
+    return {str(row["title"]): str(row["mbid"]) for row in rows}
+
+
+NAMESAKE_KEYS = {("fixture-mbid-1", 1), ("fixture-mbid-2", 2)}
+NAMESAKE_TRACKS = {"Track 1": "fixture-mbid-1", "Track 2": "fixture-mbid-2"}
+
+
+def test_namesakes_from_lidarr_stay_separate_across_syncs(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    first = sync.sync_from_lidarr(settings, conn, NamesakeLidarr())
+    assert (first.artists_inserted, first.artists_updated) == (2, 0)
+    ids = _artist_ids(conn)
+    assert set(ids) == NAMESAKE_KEYS
+    assert _track_owners(conn) == NAMESAKE_TRACKS
+
+    second = sync.sync_from_lidarr(settings, conn, NamesakeLidarr())
+    assert (second.artists_inserted, second.artists_updated) == (0, 2)
+    assert _artist_ids(conn) == ids
+    assert _track_owners(conn) == NAMESAKE_TRACKS
+    conn.close()
+
+
+def test_namesakes_merged_by_an_older_version_split_on_the_next_sync(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    adapter = NamesakeLidarr()
+    merged = _upsert_namesake(conn, mbid="fixture-mbid-2", lidarr_artist_id=2)
+    sync.import_tracks(settings, conn, merged, adapter.tracks(1) + adapter.tracks(2), {})
+
+    sync.sync_from_lidarr(settings, conn, adapter)
+    ids = _artist_ids(conn)
+    assert set(ids) == NAMESAKE_KEYS
+    assert ids[("fixture-mbid-2", 2)] == merged
+    assert _track_owners(conn) == NAMESAKE_TRACKS
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param(
+            {"mbid": "fixture-mbid-1", "lidarr_artist_id": 1},
+            {"mbid": "fixture-mbid-2", "plex_rating_key": "902"},
+            id="mbid",
+        ),
+        pytest.param({"lidarr_artist_id": 1}, {"lidarr_artist_id": 2}, id="lidarr-id"),
+    ],
+)
+def test_namesake_with_a_conflicting_id_gets_its_own_row(
+    tmp_path: Path, first: dict[str, object], second: dict[str, object]
+) -> None:
+    conn = make_conn(make_settings(tmp_path))
+    first_id = _upsert_namesake(conn, **first)  # type: ignore[arg-type]
+    second_id = _upsert_namesake(conn, **second)  # type: ignore[arg-type]
+    assert second_id != first_id
+    assert _upsert_namesake(conn, **first) == first_id  # type: ignore[arg-type]
+    assert _upsert_namesake(conn, **second) == second_id  # type: ignore[arg-type]
+    conn.close()
+
+
+def test_namesake_match_skips_a_conflicting_row_for_a_compatible_one(tmp_path: Path) -> None:
+    conn = make_conn(make_settings(tmp_path))
+    conflicting = _upsert_namesake(conn, mbid="fixture-mbid-1", lidarr_artist_id=1)
+    compatible = conn.execute(
+        "INSERT INTO artist (name, plex_rating_key, created_at, updated_at) "
+        "VALUES ('Same Name', '902', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+    ).lastrowid
+    assert compatible != conflicting
+    assert _upsert_namesake(conn, mbid="fixture-mbid-2", lidarr_artist_id=2) == compatible
+    assert set(_artist_ids(conn)) == NAMESAKE_KEYS
+    conn.close()
+
+
+def test_name_match_still_adopts_a_namesake_row_without_ids(tmp_path: Path) -> None:
+    conn = make_conn(make_settings(tmp_path))
+    plex_only = _upsert_namesake(conn, plex_rating_key="902")
+    assert _upsert_namesake(conn, mbid="fixture-mbid-1", lidarr_artist_id=1) == plex_only
+    assert _artist_ids(conn) == {("fixture-mbid-1", 1): plex_only}
     conn.close()

@@ -518,6 +518,11 @@ were open, what was decided, and what it costs. The three decisions the brief se
     downloads already running may fail the same way.
 70. **The `httpx` logger is held at WARNING or above.** The notification URL carries a secret topic. Cost:
     request lines disappear for every `httpx` user (Lidarr, Plex and the others), at `DEBUG` too.
+74. **A name never matches an artist row that holds a different MBID or Lidarr id.** The lookup order and the
+    schema are unchanged, and there is no migration. Cost: an artist whose MBID differs between Plex and Lidarr
+    may get a second row, and so may one that returns to Lidarr with a new id when either side has no MBID or the
+    MBID changed. Rows merged earlier are not repaired. Two artists with the same name still share one folder in
+    the music-videos share, and under `plex-series` both number their episodes from `S01E01`.
 
 ---
 

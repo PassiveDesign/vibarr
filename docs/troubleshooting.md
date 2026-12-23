@@ -37,6 +37,8 @@ will fail with a clear error.
 | Artist has no verified channel | no YouTube link in Lidarr, none in MusicBrainz, and search is off or inconclusive | add the channel by hand in `/ui/artists` (override wins over every seed) |
 | Candidates never auto-accept for one artist | its best channel is `inferred` (found by search) | approve the channel in `/ui/artists`; until you do, its candidates are forced into review |
 | `path_parity` event | Lidarr reports a track path that is not under `VIBARR_MUSIC_DIR` | mount the music share at exactly the path Lidarr uses; the artist's inline placements fail loudly instead of producing wrong names |
+| Two artists with the same name are listed | they have different MBIDs or Lidarr ids, so Vibarr keeps them apart | expected; if both are the same artist, compare its MBID in Lidarr and Plex |
+| An artist has channels or videos of another artist with the same name | the two were merged before the fix; sync separates only the tracks | check that artist's channels in `/ui/artists` and its videos in `/ui/videos` by hand |
 
 ---
 

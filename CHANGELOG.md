@@ -34,6 +34,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   service.
 - **`/docs`, `/redoc` and `/openapi.json` are turned off** and answer 404. They were served without
   authentication, even with a UI password set.
+- **Different artists with the same name are no longer merged.** A name match is refused when the
+  MBIDs or the Lidarr ids differ, and the second artist gets its own row. For artists merged before
+  this fix, the next Lidarr sync separates the tracks; channels, candidates and videos collected
+  until then stay on the old row and need a manual check.
 
 ### Changed
 
