@@ -95,7 +95,7 @@ dead again — that is deliberate, so a permanently broken video cannot loop.
 | `nfo-refresh` says `VIBARR_NFO_PROFILE=plex-series needs the Season 01 layout` | the share is still flat (v0.6.x layout) | run `python -m vibarr.cli upgrade-share` first |
 | Artist renamed and the show folder name did not change | the show folder name comes from the artist name at placement time | re-run `upgrade-share` to move/rename into the new show folder (numbers stay with the videos) |
 | A video's file is in place, but the library does not show it as obtained | an older version lost the state on Approve, Reject or Relink | click **Approve** on `/ui/videos` if it is not approved yet, then run **Check now** on `/ui/jobs`: the existing file is found and nothing is downloaded again. The artist must be enabled and below its `max_videos` limit, the video's content type must be enabled for the artist, and for a tracks-only artist the video must be linked to a track |
-| Relink in `symlink` mode created no link in the album folder | links are only created when a video is downloaded | known limit; the file in the share and the track link in Vibarr are correct |
+| Relink in `symlink` mode created no link in the album folder | links are only created when a video is downloaded | `symlink` mode is unsupported (use `inline` or `global`); known limit: the file in the share and the track link in Vibarr are correct |
 
 The dry-run page (`/ui/dryrun`) prints the exact filename and absolute path for every pending video in every
 mode. If a sweep would do something surprising, look there first — it cannot disagree with the writer, because
@@ -111,7 +111,7 @@ both call the same function.
 | Nothing refreshed at all | `VIBARR_PLEX_REFRESH=never` or URL/token missing | set them; `auto` is the default |
 | Refresh runs but the video does not appear | often metadata caching: Plex has not rescanned that artist yet | wait for the debounce (10 min), or refresh the artist's metadata in Plex by hand |
 | Videos do not appear in global mode | Plex's *Global music video path* is unset | set it in Plex → Settings → Server → Extras (and if files from v0.5.0 still end in `-video`, run `python -m vibarr.cli rename-share`) |
-| Inline video ignored | file is not beside a track of that artist, or the prefix is not the exact track stem | check the filename against the track's; relink if the track changed |
+| Inline video ignored | file is not beside a track of that artist, or the prefix is not the exact track stem | check the filename against the track's; relink if the track changed (in the unsupported `symlink` mode Relink creates no link) |
 | `artist_not_in_plex` in the refresh event | the artist is not in the Plex library yet | add/scan the artist in Plex; Vibarr cannot refresh an artist Plex does not know |
 | `no_artist_directory` in the refresh event | no path Vibarr could name for the partial scan | falls back to one library-wide scan per hour — expected in a pure global-mode layout |
 | Music Videos library shows no metadata | the library's agent is not Plex NFO Movie, or the sidecars were written with the `kodi` profile | for files created before v0.6.0 run `python -m vibarr.cli rename-share` first, then `python -m vibarr.cli nfo-refresh` (with `VIBARR_NFO_PROFILE=plex`), then select **Plex NFO Movie** for the library in Plex (Advanced → Agent) and refresh the section (`docs/plex-integration.md` §5) |

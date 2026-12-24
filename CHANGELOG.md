@@ -5,6 +5,11 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`symlink` output mode is now documented as unsupported.** Docs only: the setting is still accepted,
+  and Relink creates or repoints no album-folder link.
+
 ### Fixed
 
 - **A second video can no longer overwrite the first.** A download whose target name already belongs
