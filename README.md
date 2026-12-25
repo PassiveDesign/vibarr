@@ -22,7 +22,7 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 
-Status: **v0.8.0**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
+Status: **v0.8.1**. What "done" means for this version is in [`BRIEF.md`](BRIEF.md); the decisions behind it are
 in [`docs/DECISIONS.md`](docs/DECISIONS.md). v0.1.1 adds the bot-check player-client fallback described in
 [`docs/operations.md`](docs/operations.md) §2. v0.2.0 adds optional PO-token support through an external bgutil
 HTTP provider (bundled `bgutil-ytdlp-pot-provider` 2.0.2 plugin + Deno 2.9.8 in the image), also described in

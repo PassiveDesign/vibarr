@@ -5,6 +5,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-12-25
+
 ### Changed
 
 - **`symlink` output mode is now documented as unsupported.** Docs only: the setting is still accepted,
