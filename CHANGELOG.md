@@ -5,6 +5,11 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`symlink` output mode is now documented as unsupported.** Docs only: the setting is still accepted,
+  and Relink creates or repoints no album-folder link.
+
 ### Fixed
 
 - **A second video can no longer overwrite the first.** A download whose target name already belongs
@@ -34,6 +39,18 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   service.
 - **`/docs`, `/redoc` and `/openapi.json` are turned off** and answer 404. They were served without
   authentication, even with a UI password set.
+- **Different artists with the same name are no longer merged.** A name match is refused when the
+  MBIDs or the Lidarr ids differ, and the second artist gets its own row. For artists merged before
+  this fix, the next Lidarr sync separates the tracks; channels, candidates and videos collected
+  until then stay on the old row and need a manual check.
+- **Approve, Reject and Relink no longer drop a placed video from "obtained".** An `unlinked` video
+  whose file is in place keeps its status on Approve and Reject, and becomes `downloaded` on Relink
+  even when its file does not move. Videos affected before this fix are not repaired automatically;
+  see `docs/troubleshooting.md`.
+- **Discovery for a second artist no longer overwrites your Approve or Reject.** When two artists
+  share a video, a decision made under one of them now holds for both, and the video stays with
+  that artist. Decisions overwritten before this fix are not restored; see
+  `docs/troubleshooting.md`.
 
 ### Changed
 

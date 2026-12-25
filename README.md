@@ -131,7 +131,7 @@ with a message naming every offending variable.
 | `VIBARR_PLEX_REFRESH` | `auto` | `auto` scans + refreshes after every batch; `never` = files only |
 | `VIBARR_MUSIC_DIR` | `/music` | container path of the music share (path parity with Lidarr) |
 | `VIBARR_MUSICVIDEOS_DIR` | `/musicvideos` | container path of the music-video share |
-| `VIBARR_OUTPUT_MODE` | `inline` | `inline`, `global`, or `symlink` |
+| `VIBARR_OUTPUT_MODE` | `inline` | `inline` or `global` (`symlink` is accepted but **unsupported**) |
 | `VIBARR_PUID` / `VIBARR_PGID` | `1000:1000` | uid/gid the service drops to (Unraid: `99:100`) |
 | `VIBARR_DB_PATH` | `/config/vibarr.db` | every other piece of state lives beside it |
 | `VIBARR_TIMEZONE` | `Etc/UTC` | scheduler timezone (IANA name) |
@@ -240,15 +240,15 @@ MusicVideos/Artist/Artist - Title.mp4
 Set **Settings → Server → Extras → Global music video path** to that folder in Plex, and leave `VIBARR_MUSIC_DIR`
 alone. Use this when Lidarr's music share is not writable by the Vibarr user.
 
-The share layout is also the stored file in `symlink` mode. Share files omit every Plex music-video type token
-(`-video`, `-live`, `-lyrics`, `-concert`, `-interview`, `-behindthescenes`) and never use a Movies local-extra
-suffix, because a Movies-type Plex library treats a trailing type token as a local-extra suffix and attaches the
-file as an extra (or drops it) instead of indexing it as a library item — the content type stays in the NFO and
-tags. Inline files and the symlink names in album folders keep `-video`. Provenance: Plex's *Adding Local Artist
-and Music Videos* lists the six tokens, defaults an omitted token to `-video`, and its own global-folder examples
-include tokenless names; Plex's *Local Files for Movie Trailers and Extras* lists eight movie extra suffixes and
-does **not** name `-video`; the trailing-`-video` drop in a movie library is forum-reported and was verified live
-against Plex Media Server 1.43.6 (`findings §V4-1.1–§V4-1.3`).
+The share layout is also the stored file in `symlink` mode, which is **unsupported**. Share files omit every Plex
+music-video type token (`-video`, `-live`, `-lyrics`, `-concert`, `-interview`, `-behindthescenes`) and never use
+a Movies local-extra suffix, because a Movies-type Plex library treats a trailing type token as a local-extra
+suffix and attaches the file as an extra (or drops it) instead of indexing it as a library item — the content type
+stays in the NFO and tags. Inline files and the symlink names in album folders keep `-video`. Provenance: Plex's
+*Adding Local Artist and Music Videos* lists the six tokens, defaults an omitted token to `-video`, and its own
+global-folder examples include tokenless names; Plex's *Local Files for Movie Trailers and Extras* lists eight
+movie extra suffixes and does **not** name `-video`; the trailing-`-video` drop in a movie library is
+forum-reported and was verified live against Plex Media Server 1.43.6 (`findings §V4-1.1–§V4-1.3`).
 
 ### After the first run
 

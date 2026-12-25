@@ -60,12 +60,12 @@ indexes it, because a TV library needs the `sXXeYY` token (`findings §V6-2.1`, 
 Use global mode when the music share is read-only for the Vibarr user, or when you keep videos off the music
 disks entirely.
 
-### Symlink
+### Symlink (unsupported)
 
-`symlink` stores the file once (global layout) and places a symlink with the inline name beside the track. It
-ships because it is the only way to satisfy both schemes at once, but Plex's handling of symlinked media
-depends on the server configuration and has **not been verified on every platform** — prefer `inline` or
-`global`.
+**`symlink` mode is unsupported — use `inline` or `global`.** The setting is still accepted: it stores the file once
+(global layout) and places a symlink with the inline name beside the track when the video is downloaded. Relink,
+`rename-share` and `upgrade-share` do not create or repoint those links, and Plex's handling of symlinked media
+depends on the server configuration and has **not been verified on every platform**.
 
 ---
 
@@ -168,7 +168,8 @@ python scripts/check_faststart.py file.mp4                                      
 - **Video shows as a separate "movie".** The token is missing or the file is not inside the music library tree
   Plex scans. Inline mode requires the file to sit in a directory that already contains a track by that artist.
 - **Inline video ignored.** The prefix must be the *exact* track filename stem. If Lidarr renamed tracks after
-  the video was placed, relink or re-place the video.
+  the video was placed, relink or re-place the video (`inline` mode; in the unsupported `symlink` mode Relink
+  creates no link).
 - **Global mode, nothing at all.** Plex's global music video path is unset — that setting must point at the
   music-video share before the folder is scanned at all.
 
@@ -311,8 +312,9 @@ names `unchanged`, is idempotent (`renamed: 0` on a second run), runs without a 
   unchanged and preserves `-`, so a title that literally ends in `-video` (or another type token) produces a share
   name ending in it; `rename-share` treats a file whose name already equals the canonical share name as
   `unchanged`.
-- **`rename-share` renames only files inside `VIBARR_MUSICVIDEOS_DIR`.** It does not repoint symlink-mode links in
-  album folders (relink or re-place those), and the rename is one-way: there is no reverse command.
+- **`rename-share` renames only files inside `VIBARR_MUSICVIDEOS_DIR`.** It does not repoint symlink-mode
+  (unsupported) links in album folders, and Relink does not either — fix or remove those by hand. The rename is
+  one-way: there is no reverse command.
 - **Nothing is deleted.** Files written by earlier releases stay in place; `nfo-refresh` never removes anything.
 
 ---
@@ -468,8 +470,8 @@ What it does per obtained video under `VIBARR_MUSICVIDEOS_DIR`:
 - refuses paths outside `VIBARR_MUSICVIDEOS_DIR` (`outside`), never overwrites a collision (`conflicts`; the
   video, its sidecars and the row are left untouched), leaves a missing video untouched (`missing`, its sidecars
   too), and is idempotent (`moved: 0` on a second run); makes no network call and creates no job row;
-- keeps a `kodi` folder-level `poster.jpg`/`fanart.jpg` as it is; does not repoint symlink-mode album-folder links
-  (relink or re-place those).
+- keeps a `kodi` folder-level `poster.jpg`/`fanart.jpg` as it is; does not repoint symlink-mode (unsupported)
+  album-folder links, and Relink does not either — fix or remove those by hand.
 
 **Back up `/config` and the share first — the command is one-way** (there is no reverse command). `nfo-refresh`
 after it is optional and idempotent.

@@ -221,8 +221,9 @@ docker exec vibarr python -m vibarr.cli nfo-refresh             # optional: rewr
 ```
 
 `rename-share` renames the video, its same-stem sidecars and `video.path`; it never touches media content, leaves a
-colliding target untouched (`conflicts`), and is idempotent. Symlink-mode links in album folders are **not**
-repointed by the command (paths outside `VIBARR_MUSICVIDEOS_DIR` are never touched) — relink or re-place those.
+colliding target untouched (`conflicts`), and is idempotent. Symlink-mode (unsupported) links in
+album folders are **not** repointed by the command (paths outside `VIBARR_MUSICVIDEOS_DIR` are never touched),
+and Relink does not repoint them either — fix or remove those by hand.
 The rename is one-way: there is no reverse command (renaming files back to `<stem>-video.mp4` and resetting
 `video.path` by hand, then `nfo-refresh`, is the manual rollback). Then refresh the Plex section.
 

@@ -2,7 +2,8 @@
 
 Import rules (plan §M1):
 
-* artists are upserted by MBID, then Lidarr id, then Plex rating key, then name;
+* artists are upserted by MBID, then Lidarr id, then Plex rating key, then name — a name
+  never matches a row that holds a different MBID or Lidarr id;
 * ``monitored`` is honoured — an unmonitored artist is stored with ``enabled = 0``;
 * with ``VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS`` and inline output, an artist with no track
   files stays stored and visible but is not swept (``enabled = 0``);
@@ -329,6 +330,11 @@ def _find_artist(
     plex_rating_key: str | None,
     name: str,
 ) -> int | None:
+    """The row for an incoming artist: by id first, then by a name without conflicting ids.
+
+    The id lookups run first, so on the name lookup a row that still holds an MBID (or Lidarr
+    id) while the incoming artist brings one can only hold a different one: a namesake.
+    """
     lookups: list[tuple[str, object]] = []
     if mbid:
         lookups.append(("mbid = ?", mbid))
@@ -336,9 +342,16 @@ def _find_artist(
         lookups.append(("lidarr_artist_id = ?", lidarr_artist_id))
     if plex_rating_key:
         lookups.append(("plex_rating_key = ?", plex_rating_key))
-    lookups.append(("name = ?", name))
+    by_name = "name = ?"
+    if mbid:
+        by_name += " AND mbid IS NULL"
+    if lidarr_artist_id is not None:
+        by_name += " AND lidarr_artist_id IS NULL"
+    lookups.append((by_name, name))
     for clause, value in lookups:
-        row = conn.execute(f"SELECT id FROM artist WHERE {clause} LIMIT 1", (value,)).fetchone()
+        row = conn.execute(
+            f"SELECT id FROM artist WHERE {clause} ORDER BY id LIMIT 1", (value,)
+        ).fetchone()
         if row is not None:
             return int(row["id"])
     return None
