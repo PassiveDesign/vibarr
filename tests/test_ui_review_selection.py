@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -10,9 +11,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_ui_review_navigation import make_settings, seed
+from test_ui_review_navigation import V1, V2, V5, make_settings, seed
 
 from vibarr import db
+from vibarr.api import routes_videos
 from vibarr.api.app import create_app
 from vibarr.ui import routes as ui_routes
 
@@ -99,3 +101,46 @@ def test_the_button_counts_every_page_of_the_filter(
     href, label = _approve_all(page)
     assert label == "Approve all 4 filtered…"
     assert "4 video(s) match" in client.get(href).text
+
+
+# --- approving a list of ids ----------------------------------------------------------------
+
+
+def _decision(conn: sqlite3.Connection, video_id: str) -> str | None:
+    row = conn.execute("SELECT decision FROM video WHERE video_id = ?", (video_id,)).fetchone()
+    return None if row["decision"] is None else str(row["decision"])
+
+
+def test_a_selection_writes_one_log_event(
+    client: TestClient, conn: sqlite3.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = client.app.state.settings
+    token = routes_videos.plan_selected_approval(settings, conn, [V1, V2]).token
+    with caplog.at_level(logging.INFO, logger="vibarr.api.videos"):
+        result = routes_videos.approve_selected(settings, conn, [V1, V2], token=token)
+    assert result is not None
+    events = [r for r in caplog.records if getattr(r, "event", None) == "bulk_approved"]
+    assert len(events) == 1
+    assert events[0].__dict__["approved"] == 2
+    assert events[0].__dict__["selected"] == 2
+    assert events[0].__dict__["actor"] == "user"
+
+
+def test_a_selected_video_decided_during_the_run_is_not_overwritten(
+    client: TestClient, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = client.app.state.settings
+    stale = routes_videos.plan_selected_approval(settings, conn, [V1, V2])
+    routes_videos.reject_video(conn, V1, actor="user")
+    monkeypatch.setattr(routes_videos, "plan_selected_approval", lambda *_: stale)
+
+    result = routes_videos.approve_selected(settings, conn, [V1, V2], token=stale.token)
+
+    assert result is not None
+    assert result.approved == 1
+    assert [(item.video_id, item.reason) for item in result.skipped] == [
+        (V1, routes_videos.NOT_PENDING)
+    ]
+    assert _decision(conn, V1) == "rejected"
+    assert _decision(conn, V2) == "approved"
+    assert _decision(conn, V5) is None

@@ -13,6 +13,7 @@ job under the atomic rule (plan §M2.4 / ASSUMPTIONS #27).
 
 Bulk approval (:func:`plan_bulk_approval`, :func:`approve_pending`) approves every pending video
 of a review filter as single Approve does, but leaves those the track-match rule would refuse.
+:func:`plan_selected_approval` and :func:`approve_selected` do the same for an exact list of ids.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
@@ -291,6 +293,13 @@ def plan_bulk_approval(
 ) -> BulkApprovalPlan:
     """Every pending video of the filter, split into ready and skipped.  Writes nothing."""
     _, rows = select_pending(conn, class_filter=class_filter, artist_id=artist_id, limit=-1)
+    return _split_pending(settings, conn, rows)
+
+
+def _split_pending(
+    settings: Settings, conn: sqlite3.Connection, rows: list[sqlite3.Row]
+) -> BulkApprovalPlan:
+    """Pending rows, split into what a bulk approval takes and what it leaves."""
     # Grouped by artist: the report reads better and each artist's titles stay cached.
     rows.sort(key=lambda row: int(row["artist_id"]))
     evaluator = track_rule.Evaluator(settings, conn)
@@ -322,6 +331,61 @@ def approve_pending(
     plan = plan_bulk_approval(settings, conn, class_filter=class_filter, artist_id=artist_id)
     if token != plan.token:
         return None
+    return _approve_plan(
+        conn, plan, actor=actor, scope={"artist_id": artist_id, "content_class": class_filter}
+    )
+
+
+def plan_selected_approval(
+    settings: Settings, conn: sqlite3.Connection, video_ids: Sequence[str]
+) -> BulkApprovalPlan:
+    """The given videos, split into ready and skipped.  Writes nothing.
+
+    An unknown id is refused.  No ids give an empty plan, never the whole queue.
+    """
+    wanted = tuple(dict.fromkeys(video_ids))
+    if not wanted:
+        return BulkApprovalPlan((), ())
+    marks = ", ".join("?" for _ in wanted)
+    rows = conn.execute(
+        f"{_VIDEO_SELECT} WHERE v.video_id IN ({marks}) ORDER BY v.video_id", wanted
+    ).fetchall()
+    if {str(row["video_id"]) for row in rows} != set(wanted):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="video not found")
+    pending: list[sqlite3.Row] = []
+    gone: list[SkippedVideo] = []
+    for row in rows:
+        if row["status"] == "discovered" and row["decision"] is None:
+            pending.append(row)
+        else:
+            gone.append(_skipped(row, NOT_PENDING))
+    plan = _split_pending(settings, conn, pending)
+    return BulkApprovalPlan(plan.ready, (*plan.skipped, *gone))
+
+
+def approve_selected(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    video_ids: Sequence[str],
+    *,
+    token: str,
+    actor: str = "user",
+) -> BulkApprovalResult | None:
+    """Approve the confirmed selection; ``None`` when it changed and nothing was approved."""
+    plan = plan_selected_approval(settings, conn, video_ids)
+    if token != plan.token:
+        return None
+    return _approve_plan(conn, plan, actor=actor, scope={"selected": plan.matched})
+
+
+def _approve_plan(
+    conn: sqlite3.Connection,
+    plan: BulkApprovalPlan,
+    *,
+    actor: str,
+    scope: Mapping[str, object],
+) -> BulkApprovalResult:
+    """Approve the plan's ready videos one transaction each; ``scope`` goes to the log."""
     approved = 0
     skipped = list(plan.skipped)
     for row in plan.ready:
@@ -345,8 +409,7 @@ def approve_pending(
             "actor": actor,
             "approved": approved,
             "skipped": len(skipped),
-            "artist_id": artist_id,
-            "content_class": class_filter,
+            **scope,
         },
     )
     return BulkApprovalResult(approved, tuple(skipped))
