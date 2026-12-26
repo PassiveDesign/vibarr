@@ -110,6 +110,9 @@
   <Config Name="Output mode" Target="VIBARR_OUTPUT_MODE" Default="inline"
           Description="inline (default) puts videos beside their track; global uses the music-video share; symlink stores globally and links inline."
           Type="Variable" Display="advanced" Required="false" Mask="false">inline</Config>
+  <Config Name="Require track match" Target="VIBARR_REQUIRE_TRACK_MATCH" Default="true"
+          Description="true (default) keeps only videos that match a track Lidarr lists for the artist; other videos are rejected and already downloaded ones are DELETED from the music-videos share after the next complete Lidarr sync. false = v0.8.1 behaviour, nothing is deleted."
+          Type="Variable" Display="always" Required="false" Mask="false">true</Config>
   <Config Name="NFO profile" Target="VIBARR_NFO_PROFILE" Default="kodi"
           Description="kodi (default) writes the Kodi musicvideo NFO beside every file; plex writes a Kodi movie NFO plus Plex local-artwork names under the music-videos share for Plex's Plex NFO Movie agent; plex-series writes the Plex NFO Series TV layout for that share (one show folder per artist, Season 01, episodes named Artist - S01E01 - Song.mp4, tvshow.nfo plus per-episode episodedetails NFOs and show plus episode artwork) for a TV Shows-type Plex library. Inline files keep kodi."
           Type="Variable" Display="advanced" Required="false" Mask="false">kodi</Config>

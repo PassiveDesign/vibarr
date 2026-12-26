@@ -209,3 +209,11 @@ def test_third_party_notice_covers_the_ejs_solver() -> None:
     text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     for needle in ("yt-dlp-ejs", EJS_VERSION, "Unlicense"):
         assert needle in text
+
+
+def test_template_declares_the_require_track_match_field() -> None:
+    configs = {config.get("Target"): config for config in _template().findall("Config")}
+    field = configs["VIBARR_REQUIRE_TRACK_MATCH"]
+    assert field.get("Default") == "true"
+    assert field.get("Required") == "false"
+    assert field.get("Type") == "Variable"

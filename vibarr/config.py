@@ -119,6 +119,8 @@ class Settings(BaseModel):
     #: Optional external bgutil HTTP PO-token provider base URL; empty disables the bundled plugin.
     pot_provider_url: str = ""
     duration_tolerance_s: int = 25
+    #: Keep only videos that match a track Lidarr lists for the artist (v0.9.0).
+    require_track_match: bool = True
 
     # Scoring
     score_auto_accept: int = 80
@@ -362,6 +364,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         "plex_refresh_library_debounce_s": (0, None, "must be a non-negative integer"),
     }
     bool_fields = (
+        "require_track_match",
         "write_nfo",
         "channel_search",
         "skip_artists_without_tracks",

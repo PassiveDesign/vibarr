@@ -165,6 +165,7 @@ with a message naming every offending variable.
 | `VIBARR_SCORE_W_*` | see `.env.example` | individual signal weights |
 | `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
 | `VIBARR_DURATION_TOLERANCE_S` | `25` | hard duration ceiling for a match |
+| `VIBARR_REQUIRE_TRACK_MATCH` | `true` | only keep videos that match a track Lidarr lists (title and duration, with or without a file). Others are rejected as `no_track_match`, and **already downloaded ones are deleted** from `VIBARR_MUSICVIDEOS_DIR` after a complete Lidarr sync. Approve or relink a video to keep it. `false` = v0.8.1 behaviour |
 | `VIBARR_PROBE_TITLES` | `true` | probe a would-be auto-accepted candidate's real YouTube title through oEmbed before deciding; `false` classifies the stored title only (the review band is never probed in discovery) |
 | `VIBARR_PROBE_TIMEOUT_S` | `5` | per-request oEmbed timeout in seconds (1–60; at most one retry) |
 | `VIBARR_PROBE_LIMIT` | `500` | default `N` for `classify-content --probe`: the most oEmbed titles one run fetches |

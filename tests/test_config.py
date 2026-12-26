@@ -389,3 +389,11 @@ def test_chown_config_dir_resolves_a_symlinked_config_dir(
     calls = _record_chown(monkeypatch)
     assert cli.chown_config_dir(link, 1000, 1001) is True
     assert calls == [(str(real), 1000, 1001, False)]
+
+
+def test_require_track_match_defaults_on_and_parses() -> None:
+    assert load_settings({}).require_track_match is True
+    off = load_settings({"VIBARR_REQUIRE_TRACK_MATCH": "false"})
+    assert off.require_track_match is False
+    with pytest.raises(SettingsError):
+        load_settings({"VIBARR_REQUIRE_TRACK_MATCH": "maybe"})
