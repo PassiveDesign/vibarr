@@ -55,6 +55,8 @@ def m3_settings(tmp_path: Path, **overrides: str) -> Settings:
         "VIBARR_MUSICVIDEOS_DIR": str(tmp_path / "musicvideos"),
         "VIBARR_API_KEY": "test-api-key",
         "VIBARR_YTDLP_BIN": str(binary),
+        # These suites describe downloading without the track-match rule (VIBARR-17).
+        "VIBARR_REQUIRE_TRACK_MATCH": "false",
         **overrides,
     }
     return load_settings(environ)

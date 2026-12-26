@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
-from vibarr import content, naming, scoring
+from vibarr import content, naming, scoring, track_rule
 from vibarr.adapters import oembed
 from vibarr.adapters.base import AdapterError, as_int
 from vibarr.adapters.imvdb import ImvdbAdapter, entity_id_map
@@ -747,6 +747,8 @@ def _persist(
     policy: content.PolicyOutcome,
     probed_title: str | None = None,
     probed_at: str | None = None,
+    require_match: bool = False,
+    rule_rejected: bool = False,
 ) -> str:
     """Store the candidate + video rows; return ``inserted``/``updated``/``preserved``.
 
@@ -754,6 +756,9 @@ def _persist(
     left alone when its status is in ``PRESERVED_STATUSES`` or when a human decided the video
     under any artist: the row is shared, so another artist's scan must not replace the
     decision or the owner.
+
+    With ``require_match`` (the track-match rule) a relinked video is preserved too, and a
+    ``rule_rejected`` row never replaces a human decision or another artist's video.
     """
     now = _now()
     signals_json = json.dumps(
@@ -800,7 +805,9 @@ def _persist(
                 now,
             ),
         )
-    elif str(existing["decided_by"]) == "user":
+    elif str(existing["decided_by"]) == "user" or (
+        require_match and track_rule.relinked(conn, candidate.video_id)
+    ):
         # A human approved or rejected this row: a re-scan never overrides it.
         outcome = "preserved"
     elif str(existing["status"]) == status and int(existing["score"]) == result.score:
@@ -809,6 +816,20 @@ def _persist(
             "UPDATE candidate SET signals_json = ?, updated_at = ? WHERE id = ?",
             (signals_json, now, int(existing["id"])),
         )
+        if require_match:
+            # Later checks of the rule read these, so they hold the current values.
+            conn.execute(
+                "UPDATE candidate SET track_ref_id = ?, title = ?, duration_s = ?, album = ?, "
+                "year = ? WHERE id = ?",
+                (
+                    match.track_ref_id,
+                    candidate.title,
+                    candidate.duration_s,
+                    candidate.album,
+                    candidate.year,
+                    int(existing["id"]),
+                ),
+            )
     else:
         outcome = "updated"
         conn.execute(
@@ -845,11 +866,20 @@ def _persist(
     video_decision = policy.decision if policy.decision in {"auto", "rejected"} else None
     video_status = "rejected" if policy.decision == "rejected" else "discovered"
     video_existing = conn.execute(
-        "SELECT status FROM video WHERE video_id = ?", (candidate.video_id,)
+        "SELECT status, artist_id FROM video WHERE video_id = ?", (candidate.video_id,)
     ).fetchone()
     if video_existing is not None and (
         str(video_existing["status"]) in PRESERVED_STATUSES
         or _decided_by_user(conn, candidate.video_id)
+        or (
+            require_match
+            and (
+                track_rule.relinked(conn, candidate.video_id)
+                or (rule_rejected and track_rule.human_decided(conn, candidate.video_id))
+            )
+        )
+        # A non-match under one artist must not reject a video another artist owns.
+        or (rule_rejected and int(video_existing["artist_id"]) != artist_id)
     ):
         # One video row serves every artist: a human decision under any of them holds.
         return outcome
@@ -859,9 +889,9 @@ def _persist(
             "version_note, content_type, title, song_title, album, year, duration_s, "
             "published_at, views, channel_id, thumb_url, status, score, signals_json, "
             "decision, content_class, content_class_source, content_class_evidence, "
-            "probed_title, probed_at, created_at, updated_at) "
+            "probed_title, probed_at, created_at, updated_at, error_class, error_message) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?)",
+            "?, ?, ?, ?)",
             (
                 candidate.video_id,
                 artist_id,
@@ -888,6 +918,8 @@ def _persist(
                 probed_at,
                 now,
                 now,
+                track_rule.REASON if rule_rejected else None,
+                track_rule.MESSAGE if rule_rejected else None,
             ),
         )
     else:
@@ -898,6 +930,10 @@ def _persist(
             "signals_json = ?, decision = ?, content_type = ?, content_class = ?, "
             "content_class_source = ?, content_class_evidence = ?, "
             "probed_title = COALESCE(?, probed_title), probed_at = COALESCE(?, probed_at), "
+            "error_message = CASE WHEN ? THEN ? WHEN error_class = ? THEN NULL "
+            "ELSE error_message END, "
+            "error_class = CASE WHEN ? THEN ? WHEN error_class = ? THEN NULL "
+            "ELSE error_class END, "
             "updated_at = ? WHERE video_id = ?",
             (
                 artist_id,
@@ -922,11 +958,75 @@ def _persist(
                 evidence_json,
                 probed_title,
                 probed_at,
+                rule_rejected,
+                track_rule.MESSAGE,
+                track_rule.REASON,
+                rule_rejected,
+                track_rule.REASON,
+                track_rule.REASON,
                 now,
                 candidate.video_id,
             ),
         )
     return outcome
+
+
+@dataclass(frozen=True, slots=True)
+class _Evaluated:
+    """One candidate matched, scored, screened and stored."""
+
+    match: TrackMatch
+    result: ScoreResult
+    classification: content.Classification
+    policy: content.PolicyOutcome
+    rule_rejected: bool
+    outcome: str
+
+
+def _evaluate(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    artist_id: int,
+    artist_name: str,
+    artist_content_types: str | None,
+    candidate: RawCandidate,
+    tracks: Sequence[TrackCandidate],
+    weights: ScoreWeights,
+    median: int | None,
+    prober: TitleProber | None,
+) -> _Evaluated:
+    """Match, score, screen and store one candidate (discovery and re-evaluation)."""
+    match, track = match_candidate(candidate, tracks, artist_name, settings)
+    result = scoring.score(candidate_inputs(candidate, track), weights, median)
+    rule_rejected = settings.require_track_match and not match.passed_gates
+    if rule_rejected:
+        # Score and signals stay as computed; only the band changes, so nothing is probed.
+        result = replace(result, decision="rejected")
+    classification, policy, probed_title, probed_at = _screen_candidate(
+        conn,
+        settings,
+        candidate=candidate,
+        result=result,
+        artist_content_types=artist_content_types,
+        prober=prober,
+    )
+    outcome = _persist(
+        conn,
+        artist_id=artist_id,
+        artist_name=artist_name,
+        candidate=candidate,
+        match=match,
+        track=track,
+        result=result,
+        classification=classification,
+        policy=policy,
+        probed_title=probed_title,
+        probed_at=probed_at,
+        require_match=settings.require_track_match,
+        rule_rejected=rule_rejected,
+    )
+    return _Evaluated(match, result, classification, policy, rule_rejected, outcome)
 
 
 def discover_artist(
@@ -995,29 +1095,21 @@ def discover_artist(
 
     auto = pending = rejected = linked = unlinked = unchanged = 0
     for candidate in raw:
-        match, track = match_candidate(candidate, tracks, artist_name, settings)
-        result = scoring.score(candidate_inputs(candidate, track), weights, median)
-        classification, policy, probed_title, probed_at = _screen_candidate(
-            conn,
+        evaluated = _evaluate(
             settings,
-            candidate=candidate,
-            result=result,
-            artist_content_types=artist_content_types,
-            prober=sources.prober,
-        )
-        outcome = _persist(
             conn,
             artist_id=artist_id,
             artist_name=artist_name,
+            artist_content_types=artist_content_types,
             candidate=candidate,
-            match=match,
-            track=track,
-            result=result,
-            classification=classification,
-            policy=policy,
-            probed_title=probed_title,
-            probed_at=probed_at,
+            tracks=tracks,
+            weights=weights,
+            median=median,
+            prober=sources.prober,
         )
+        match, result = evaluated.match, evaluated.result
+        classification, policy = evaluated.classification, evaluated.policy
+        rule_rejected, outcome = evaluated.rule_rejected, evaluated.outcome
         if outcome in {"preserved", "unchanged"}:
             unchanged += 1
         if policy.held and outcome not in {"unchanged", "preserved"}:
@@ -1050,7 +1142,8 @@ def discover_artist(
             pending += 1
         else:
             rejected += 1
-            if outcome != "unchanged":
+            if outcome != "unchanged" and not (rule_rejected and outcome == "preserved"):
+                reason = {"reason": track_rule.REASON} if rule_rejected else {}
                 record_event(
                     conn,
                     kind="candidate_rejected",
@@ -1061,6 +1154,7 @@ def discover_artist(
                         "signals": dict(result.signals),
                         "hard_rejects": list(result.hard_rejects),
                         "source": candidate.source,
+                        **reason,
                     },
                 )
                 logger.info(
@@ -1072,6 +1166,7 @@ def discover_artist(
                         "score": result.score,
                         "hard_rejects": list(result.hard_rejects),
                         "source": candidate.source,
+                        **reason,
                     },
                 )
         if match.track_ref_id is not None:

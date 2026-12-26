@@ -135,6 +135,11 @@ class TrackMatch:
     confidence: float
     version_note: str | None = None
 
+    @property
+    def passed_gates(self) -> bool:
+        """Title and duration matched a track, even if confidence was too low to link it."""
+        return self.track_ref_id is not None or self.confidence > 0.0
+
 
 def confidence_for(
     track: TrackCandidate,

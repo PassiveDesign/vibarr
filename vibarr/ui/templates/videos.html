@@ -33,7 +33,9 @@
       <td>{{ video.artist }}</td>
       <td><span class="status">{{ video.status }}</span></td>
       <td class="num">{{ video.score if video.score is not none else '—' }}</td>
-      <td>{{ video.decision or 'pending' }}</td>
+      <td>{{ video.decision or 'pending' }}
+        {% if video.error_class == 'no_track_match' %}<div class="muted" title="{{ video.error_message }}">no_track_match</div>{% endif %}
+      </td>
       <td>
         {% if video.track_ref_id %}
           {{ video.track_title }}
