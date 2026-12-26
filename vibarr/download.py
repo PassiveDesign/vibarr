@@ -715,6 +715,10 @@ def budget_exhausted(budget: ClaimBudget) -> bool:
 # --------------------------------------------------------------------------- placement
 
 
+#: The video is linked to a track that has no file: the share is the right place for it.
+NO_TRACK_FILE: Final[str] = "no_track_file"
+
+
 @dataclass(frozen=True, slots=True)
 class TargetPlan:
     """Where a video goes and why (``fallback_reason`` is ``None`` for the requested mode)."""
@@ -742,7 +746,8 @@ def resolve_target(
     Under ``VIBARR_NFO_PROFILE=plex-series`` every placement under ``VIBARR_MUSICVIDEOS_DIR``
     targets ``<share>/<show>/Season 01/<Artist> - S01E01 - <Song>.mp4`` from the persisted
     episode number (a preview without one uses ``video.episode_number or 1``); inline
-    placement with a track is unchanged.
+    placement with a track is unchanged.  A linked track without a file is a normal share
+    placement, not a fallback.
     """
     mode = mode_override or str(settings.output_mode)
 
@@ -766,8 +771,10 @@ def resolve_target(
                 mode="global",
                 directory=share_dir,
                 filename=share_name,
-                fallback_reason=track_reason or "no_track",
-                unlinked=True,
+                fallback_reason=(
+                    None if track_reason == NO_TRACK_FILE else (track_reason or "no_track")
+                ),
+                unlinked=track_reason != NO_TRACK_FILE,
             )
         return TargetPlan(
             mode="inline",
@@ -783,8 +790,10 @@ def resolve_target(
                 mode="global",
                 directory=share_dir,
                 filename=share_name,
-                fallback_reason=track_reason or "no_track",
-                unlinked=True,
+                fallback_reason=(
+                    None if track_reason == NO_TRACK_FILE else (track_reason or "no_track")
+                ),
+                unlinked=track_reason != NO_TRACK_FILE,
             )
         return TargetPlan(
             mode="symlink",
@@ -831,8 +840,10 @@ def nfo_profile(settings: Settings, target: Path) -> NfoProfile:
 
 def _track_directory(settings: Settings, video: VideoRecord) -> tuple[Path | None, str | None]:
     """``(album directory, None)`` when inline placement is safe, else ``(None, reason)``."""
-    if video.track_ref_id is None or not video.track_filename or not video.track_path:
+    if video.track_ref_id is None:
         return None, "no_track"
+    if not video.track_filename or not video.track_path:
+        return None, NO_TRACK_FILE
     track_path = Path(video.track_path)
     if not storage.is_within(settings.music_dir, track_path):
         return None, "path_parity"

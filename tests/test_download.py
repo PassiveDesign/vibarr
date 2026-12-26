@@ -28,6 +28,7 @@ from m3_fixtures import (
 )
 
 from vibarr import cli, download, faststart, nfo, notify, reclassify, series, storage, worker
+from vibarr import library as vibarr_library
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter, default_runner
 from vibarr.config import Settings
 
@@ -2417,3 +2418,39 @@ def test_tags_are_written_to_the_temp_never_to_the_placed_video(
     assert storage.is_vibarr_part(name)
     assert already_placed is False
     assert faststart.check(target)[0] is True
+
+
+@pytest.mark.parametrize("mode", ["inline", "global"])
+def test_a_fileless_track_match_is_placed_in_the_share_and_keeps_its_link(
+    tmp_path: Path, mode: str
+) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE=mode)
+    conn = connect(settings)
+    seed_library(conn, settings, create_track_file=False)
+    conn.execute("UPDATE track_ref SET has_file = 0, filename = '', path = ''")
+
+    outcome = download.download_video(settings, conn, VIDEO_ID)
+
+    assert outcome.path is not None
+    assert storage.is_within(settings.musicvideos_dir, outcome.path)
+    assert outcome.path.is_file()
+    row = conn.execute("SELECT status, track_ref_id FROM video").fetchone()
+    assert row["status"] == "downloaded"
+    assert row["track_ref_id"] is not None
+    assert events(conn, "placement_fallback") == []
+    assert vibarr_library.artist_library_counts(conn, 1).obtained == 1
+    conn.close()
+
+
+def test_a_missing_track_file_still_falls_back_as_unlinked(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path)
+    conn = connect(settings)
+    seed_library(conn, settings, create_track_file=False)
+
+    download.download_video(settings, conn, VIDEO_ID)
+
+    row = conn.execute("SELECT status FROM video").fetchone()
+    assert row["status"] == "unlinked"
+    fallback = events(conn, "placement_fallback")
+    assert [payload(event)["reason"] for event in fallback] == ["track_file_missing"]
+    conn.close()
