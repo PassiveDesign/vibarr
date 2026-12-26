@@ -225,6 +225,8 @@ taken before the upgrade.
   at the page. It is remembered only once v0.10.0 has started with the variable set, so do not clear it
   during the upgrade itself: that leaves the rule on, and it deletes without a confirmation.
 - `VIBARR_MAX_HEIGHT` now works; it was ignored before.
+- The MCP endpoint at `/mcp` is on as soon as an API key is set; there is no separate switch. If you do not
+  want it, block `/mcp` at your reverse proxy. See [`mcp.md`](mcp.md).
 - **Rolling back:** older versions ignore saved settings and refuse cleared (empty) number and switch
   variables. Before a rollback set `VIBARR_REQUIRE_TRACK_MATCH` explicitly; without it v0.9.0 has the rule on
   and deletes files.

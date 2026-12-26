@@ -592,3 +592,17 @@ were open, what was decided, and what it costs. The three decisions the brief se
     a lower duration tolerance.
 85. **The rule fails towards "off".** An environment `false` is remembered and an unreadable saved value counts
     as off. Cost: the rule may stay off until someone turns it on.
+
+---
+
+## Agent access (v0.10.0)
+
+86. **The official MCP SDK (`mcp==2.4.1`) is a runtime dependency** (owner decision, 2026-12-26). Cost: more
+    packages in the image.
+87. **`/mcp` is a route behind the REST guard, answers plain JSON and keeps no sessions.** Cost: no progress
+    messages and no server-side prompts.
+88. **The Host check is off and the Origin check on.** The key already stops DNS rebinding, and a list of
+    allowed hosts would need a new setting.
+89. **Gated tools use a preview value, not `confirm: true`.** A flag can be set without looking. Cost: two
+    calls.
+90. **An agent's decision counts as the operator's** (`decided_by = 'user'`); the event names `mcp`.

@@ -7,6 +7,12 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Agent access (MCP).** An MCP server at `/mcp` (streamable HTTP, behind `X-Api-Key`, off without a key)
+  with 17 tools to list, review, relink, sync, control the queue and change settings. Bulk approve, sync,
+  relink and settings changes that can delete files return a preview first. See `docs/mcp.md`.
+- **REST additions:** `POST /api/videos/approve-all` (with a dry run), `POST /api/sync`,
+  `GET /api/artists/{id}/tracks`, filters and paging on `GET /api/artists`, more filters on
+  `GET /api/videos`.
 - **Review: filter by artist**, combined with the content-class filter, and pages of 200. Approve and
   Reject return to the same filter and page.
 - **Review: Approve all.** Approves every pending video of the current filter, on all pages, after a
@@ -29,6 +35,9 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Unraid template leaves **Require track match**, **Sweep cron**, **Downloads per hour** and
   **Concurrency** empty, and `.env.example` comments out the editable variables.
 - `/ui/settings` no longer shows directories, the yt-dlp path or Plex failure paths.
+- New dependency: `mcp==2.4.1`.
+- `GET /api/queue` takes `type` and also reports `pause_reason`, `counts`, `downloads_last_hour` and
+  `max_downloads_per_hour`.
 
 ### Fixed
 

@@ -134,7 +134,7 @@ variable.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `VIBARR_API_KEY` | — | **required**; `X-Api-Key` for `/api/*` and `/metrics`. Empty ⇒ those routes answer 503 |
+| `VIBARR_API_KEY` | — | **required**; `X-Api-Key` for `/api/*`, `/metrics` and `/mcp`. Empty ⇒ those routes answer 503 |
 | `VIBARR_UI_PASSWORD` | `""` | HTTP Basic user `vibarr` on `/ui/*`; empty = open to your LAN (logs a startup warning) |
 | `VIBARR_LIDARR_URL` | `""` | e.g. `http://lidarr.example.test:8686/api/v1` |
 | `VIBARR_LIDARR_API_KEY` | `""` | Lidarr → Settings → General |
@@ -403,24 +403,28 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | Route | What it does |
 |---|---|
 | `GET /api/health` | liveness + version + db + yt-dlp version |
-| `GET /api/artists` | artists with counts, channels and `enabled` state |
+| `GET /api/artists` | artists with counts, channels and `enabled` state; `q`, `enabled`, `limit`, `offset` filter and page |
+| `GET /api/artists/{id}/tracks` | one artist's tracks with the `track_ref_id` that relink needs; `q`, `limit`, `offset` |
 | `GET /api/library/artists?q=` | read-only: every artist with known/obtained/not_obtained/failed counts |
 | `GET /api/library/artists/{id}` | one artist's counts and its known music videos (obtained, library_state) |
 | `GET/POST /api/artists/{id}/channels` | list, add, override or approve channels |
 | `POST /api/artists/{id}/sync` | queue a track refresh for one artist |
+| `POST /api/sync` | queue a full sync of artists and tracks |
 | `POST /api/artists/{id}/dry-run` | exact target path + filename for every pending video, every mode |
-| `GET /api/videos` | videos with `video_id`, `track_match`, `match_confidence`, status, score signals (`status=ignored` accepted) |
+| `GET /api/videos` | videos with `video_id`, `track_match`, `match_confidence`, status, score signals (`status=ignored` accepted); filters `status`, `artist_id`, `decision`, `pending`, `content_class`, `error_class`, `album`, `track_ref_id` |
+| `POST /api/videos/approve-all` | approve the review queue (`content_class`, `artist_id`); without `confirm` a dry run with the counts |
 | `POST /api/videos/{id}/approve` · `/reject` · `/relink` | review decisions and track linking |
 | `POST /api/videos/{id}/retry` | retry a failed/ignored video as a fresh download job |
 | `POST /api/videos/{id}/ignore` | ignore a video; stops future sweeps until unignored |
 | `POST /api/videos/{id}/unignore` | return an ignored video to `discovered` |
-| `GET /api/queue` · `POST …/pause` `…/resume` `…/{id}/retry` `…/{id}/cancel` | the download queue |
+| `GET /api/queue` · `POST …/pause` `…/resume` `…/{id}/retry` `…/{id}/cancel` | the download queue; `type=<job type>` or `all`; also `pause_reason`, `counts`, `downloads_last_hour`, `max_downloads_per_hour` |
 | `POST /api/plex/refresh` | queue one Plex scan + refresh pass |
 | `GET /api/plex/status` | refresh configuration, debounce windows, recent failures |
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
 | `GET /api/settings` | every behaviour setting with its value, source, default and when it takes effect; ignored saved values |
 | `PATCH /api/settings` | `{"values": {...}}`, all or none; `null` returns a setting to its default. 422 = invalid, 409 = confirm first |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
+| `POST /mcp` | the MCP endpoint for agents (streamable HTTP) |
 
 A change that can delete files answers 409 with the list and a token, and saves nothing:
 
@@ -435,6 +439,13 @@ curl -s -X PATCH -H "X-Api-Key: $VIBARR_API_KEY" -H "Content-Type: application/j
 ```
 
 `/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password). `/ui/review?class=<name>` filters the review queue by content class (official videos first) and `artist_id=<id>` by artist. `/ui/videos` shows every status and takes `artist_id`, `video_id`, `album` and `track_id`.
+
+---
+
+## Agents (MCP)
+
+An AI agent can manage Vibarr at `http://your-host:8484/mcp`, with the same `X-Api-Key`. Bulk and destructive
+actions return a preview first. Setup and the list of tools: [`docs/mcp.md`](docs/mcp.md).
 
 ---
 

@@ -22,6 +22,10 @@ will fail with a clear error.
 | `/api/*` answers 503 | `VIBARR_API_KEY` is empty | set it — the image ships without one so `/api/health` still answers for the healthcheck |
 | `/api/*` answers 401 | wrong or missing `X-Api-Key` | send the header; `/metrics` needs it too |
 | `/ui/*` answers 401 | `VIBARR_UI_PASSWORD` is set | log in as user `vibarr` |
+| `/mcp` answers 503 | `VIBARR_API_KEY` is empty | set it and restart |
+| `/mcp` answers 401 | wrong key, or the client does not send the header | configure the `X-Api-Key` header ([`mcp.md`](mcp.md)) |
+| `/mcp` answers 403 | the request came from a browser page (it has an `Origin` header) | use an MCP client |
+| `/mcp` answers 405 | it was opened in a browser; it accepts only POST | use an MCP client |
 | UI buttons answer 403 (log event `ui_origin_refused`) | the request's `Origin`/`Referer` does not match the host Vibarr sees | a reverse proxy must pass the original `Host` (including any non-default port) or set `X-Forwarded-Host` |
 | Permission denied writing `/music` | the dropped uid cannot write the share | set `VIBARR_PUID`/`VIBARR_PGID` to the owner of the share (Unraid: `99:100`) |
 | `no artist source configured` | neither Lidarr nor Plex is configured | set `VIBARR_LIDARR_URL` + `VIBARR_LIDARR_API_KEY` |

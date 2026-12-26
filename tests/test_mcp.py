@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -542,3 +543,17 @@ def test_settings_can_be_read_and_changed(tmp_path: Path) -> None:
     for answer in answers:
         for secret in ("test-api-key", str(tmp_path), "lidarr.test", "8484"):
             assert secret not in answer
+
+
+def test_the_mcp_guide_lists_every_tool(tmp_path: Path) -> None:
+    guide = (Path(__file__).resolve().parent.parent / "docs" / "mcp.md").read_text(encoding="utf-8")
+    assert "X-Api-Key" in guide
+    assert "claude mcp add" in guide
+    documented = re.findall(r"^\| `(\w+)` \|", guide, flags=re.MULTILINE)
+    registered: list[str] = []
+
+    async def body(client: Client) -> None:
+        registered.extend(tool.name for tool in (await client.list_tools()).tools)
+
+    with_client(seeded(tmp_path), body)
+    assert sorted(documented) == sorted(registered)
