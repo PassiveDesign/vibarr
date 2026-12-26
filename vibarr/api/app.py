@@ -26,6 +26,7 @@ from vibarr.api import (
     routes_library,
     routes_plex,
     routes_queue,
+    routes_settings,
     routes_videos,
 )
 from vibarr.config import Settings, load_settings, startup_warnings
@@ -173,6 +174,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
     app.include_router(routes_videos.router)
     app.include_router(routes_queue.router)
     app.include_router(routes_plex.router)
+    app.include_router(routes_settings.router)
     app.include_router(ui_routes.router)
     app.include_router(ui_routes.redirect_router)
     app.mount("/ui/static", StaticFiles(directory=_STATIC_DIR), name="ui-static")
