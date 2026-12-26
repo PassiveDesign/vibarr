@@ -12,6 +12,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from vibarr import __version__
 from vibarr.config import RUNTIME_FIELDS, Settings, load_settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -229,3 +230,20 @@ def test_shipped_templates_leave_runtime_settings_unset() -> None:
         if variable in configs:
             assert configs[variable].get("Default") == "", variable
             assert not (configs[variable].text or "").strip(), variable
+
+
+def test_every_file_names_the_same_version() -> None:
+    version = "0.10.0"
+    project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
+    assert project["version"] == version
+    locked = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))["package"]
+    assert next(p for p in locked if p["name"] == "vibarr")["version"] == version
+    assert __version__ == version
+    agent = (ROOT / "vibarr" / "adapters" / "base.py").read_text(encoding="utf-8")
+    assert f"Vibarr/{version}" in agent
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"Status: **v{version}**" in readme
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    releases = [line for line in changelog.splitlines() if line.startswith("## [")]
+    assert releases[1].startswith(f"## [{version}]")
+    assert (_template().findtext("Changes") or "").startswith(f"v{version} ")

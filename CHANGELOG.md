@@ -5,6 +5,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-26
+
 ### Added
 
 - **Agent access (MCP).** An MCP server at `/mcp` (streamable HTTP, behind `X-Api-Key`, off without a key)
