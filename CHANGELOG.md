@@ -5,6 +5,37 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-26
+
+**Upgrading deletes files.** After the first complete Lidarr sync, downloaded videos in the music-videos
+share that match no track Lidarr lists for their artist are deleted, with their sidecars. Set
+`VIBARR_REQUIRE_TRACK_MATCH=false` before upgrading to keep them, or approve or relink the ones you want.
+
+### Added
+
+- **`VIBARR_REQUIRE_TRACK_MATCH`, on by default.** A video is kept only when its title and duration match a
+  track Lidarr lists for the artist, with or without a file. Other videos are rejected with the reason
+  `no_track_match`, shown in the API and on `/ui/videos`. `false` restores the previous behaviour.
+- **Rejected videos come back.** When a later sync adds a matching track or corrects its duration, the video
+  is scored again. Your own Approve, Reject and Relink always win.
+- **Migration 0005** adds `track_ref.has_file` and an index. Existing rows, track ids and links are unchanged.
+
+### Changed
+
+- **Every track Lidarr lists is imported**, not only tracks with a file. A video matched to a track without
+  a file is placed in the music-videos share as `downloaded`, with its track link.
+- `sync-artists` also reports `tracks_fileless`, `videos_rejected`, `videos_restored` and `videos_deleted`.
+  `tracks_skipped_fileless` is now always 0.
+
+### Removed files: the limits
+
+- Nothing is deleted for an artist when the Lidarr fetch failed, was incomplete or returned no tracks, or
+  when the artist is no longer in Lidarr. Videos of unknown duration are kept when their title matches.
+- Only the video and its own sidecars in the music-videos share are removed. In the unsupported `symlink`
+  mode, the link Vibarr created for that video in the album folder is removed too, if it still points at
+  the deleted file. Audio, shared artwork and videos placed beside a track are never deleted. Each deletion
+  is logged and recorded as an event.
+
 ## [0.8.1] — 2026-12-25
 
 ### Changed

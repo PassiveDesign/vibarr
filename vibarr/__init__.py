@@ -1,3 +1,3 @@
 """Vibarr — artist-first archiver for official music videos."""
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
