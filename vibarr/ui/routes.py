@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 
-from vibarr import channels, content, download, library, plex_refresh, worker
+from vibarr import __version__, channels, content, download, library, plex_refresh, worker
 from vibarr.api import routes_queue, routes_videos
 from vibarr.api.deps import get_db, get_settings, get_store
 from vibarr.api.routes_artists import _artist_row, artist_summaries
@@ -82,6 +82,7 @@ def require_same_origin(request: Request) -> None:
 router = APIRouter(prefix="/ui", dependencies=[Depends(require_same_origin)])
 redirect_router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+templates.env.globals["app_version"] = __version__
 _basic = HTTPBasic(auto_error=False)
 _ROLES: dict[str, ChannelRole] = {
     "official": "official",

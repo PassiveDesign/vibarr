@@ -41,6 +41,7 @@
 </ul>
 <details>
   <summary>Skipped videos</summary>
+  <div class="table-scroll" role="region" aria-label="Skipped videos" tabindex="0">
   <table class="grid">
     <thead><tr><th>Title</th><th>Artist</th><th>Reason</th></tr></thead>
     <tbody>
@@ -53,11 +54,12 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </details>
 {% if still_pending %}
 <p class="muted">Skipped videos stay in the review queue. Approve one there to keep it anyway.</p>
 {% endif %}
 {% endif %}
 
-<p><a href="{{ review_url }}">Back to the review queue</a></p>
+<p class="tap"><a href="{{ review_url }}">Back to the review queue</a></p>
 {% endblock %}

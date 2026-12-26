@@ -29,6 +29,7 @@
 </form>
 
 {% if videos %}
+<div class="table-scroll" role="region" aria-label="Problem videos" tabindex="0">
 <table class="videos">
   <thead>
     <tr>
@@ -104,6 +105,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
 <p class="muted">{% if view == "failed" %}No failed downloads.{% else %}No ignored videos.{% endif %}</p>
 {% endif %}

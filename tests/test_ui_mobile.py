@@ -1,0 +1,112 @@
+"""The UI on a narrow screen (VIBARR-19)."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from test_settings_pages import client_for, open_db, seed_removal, submit
+from test_settings_pages import make_settings as removal_settings
+from test_ui_review_navigation import V1, _job, _video, make_settings, seed
+
+from vibarr import __version__, db, plex_refresh
+from vibarr.api.app import create_app
+from vibarr.config import RUNTIME_FIELDS
+
+CSS = Path(__file__).parents[1] / "vibarr" / "ui" / "static" / "vibarr.css"
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    settings = make_settings(tmp_path)
+    db.migrate(settings.db_path)
+    connection = db.connect(settings.db_path)
+    seed(connection)
+    connection.close()
+    with TestClient(create_app(settings), headers={"Origin": "http://testserver"}) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def conn(client: TestClient) -> Iterator[sqlite3.Connection]:
+    connection = db.connect(client.app.state.settings.db_path)
+    yield connection
+    connection.close()
+
+
+def _assert_tables_scroll(page: str) -> None:
+    """Every wide table on the page opens directly inside a focusable scroll box."""
+    tables = list(re.finditer(r'<table class="(?:videos|jobs|grid)\b[^"]*">', page))
+    assert tables, "no table rendered"
+    for table in tables:
+        before = page[: table.start()].rstrip()
+        assert re.search(
+            r'<div class="table-scroll" role="region" aria-label="[^"]+" tabindex="0">$', before
+        ), before[-200:]
+
+
+def test_wide_tables_scroll_in_their_own_container(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    _video(conn, "bbbbbbbbbb1", 1, "Artist One - Broken Song", 200, None, status="failed")
+    conn.execute("UPDATE video SET decision = 'approved' WHERE video_id = ?", (V1,))
+    _job(conn, 11, f'{{"video_id": "{V1}"}}')
+    for url in (
+        "/ui/videos",
+        "/ui/jobs",
+        "/ui/problems",
+        "/ui/dryrun",
+        "/ui/library/1",
+        "/ui/review/approve-all",
+    ):
+        _assert_tables_scroll(client.get(url).text)
+    settings_html = client.get("/ui/settings").text
+    assert settings_html.count('data-label="Default"') == len(RUNTIME_FIELDS)
+    assert settings_html.count('data-label="Takes effect"') == len(RUNTIME_FIELDS)
+    plex_refresh.record_event(
+        conn, plex_refresh.ArtistRefresh(artist_id=1, artist_name="Artist One", error="boom")
+    )
+    conn.commit()
+    failures = client.get("/ui/settings").text.split("<h3>Recent failures</h3>")[1]
+    _assert_tables_scroll(failures)
+
+
+def test_the_settings_confirmation_table_scrolls(tmp_path: Path) -> None:
+    settings = removal_settings(tmp_path)
+    conn = open_db(settings)
+    seed_removal(conn, settings)
+    with client_for(settings) as client:
+        assert submit(client, {"duration_tolerance_s": "30"}).status_code == 303
+        confirm = submit(client, {"duration_tolerance_s": "10"})
+    conn.close()
+    assert "Confirm: this can delete files" in confirm.text
+    _assert_tables_scroll(confirm.text)
+
+
+def test_the_stylesheet_url_carries_the_version(client: TestClient) -> None:
+    url = f"/ui/static/vibarr.css?v={__version__}"
+    for page in ("/ui/library", "/ui/settings"):
+        assert f'href="{url}"' in client.get(page).text
+    assert client.get(url).status_code == 200
+
+
+def test_pages_leave_pinch_zoom_on(client: TestClient) -> None:
+    for url in ("/ui/review", "/ui/settings"):
+        page = client.get(url).text
+        assert "maximum-scale" not in page and "user-scalable" not in page
+
+
+def test_narrow_rules_do_not_reach_the_desktop() -> None:
+    css = CSS.read_text(encoding="utf-8")
+    queries = re.findall(r"@media([^{]*)\{", css)
+    assert queries
+    for query in queries:
+        width = re.fullmatch(r"\s*\(max-width: (\d+)px\)\s*", query)
+        assert width is not None, query
+        assert int(width.group(1)) <= 1199
+    assert "min-height: 44px" in css
+    assert "font-size: 16px" in css

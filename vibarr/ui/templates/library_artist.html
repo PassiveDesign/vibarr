@@ -2,9 +2,9 @@
 {% block title %}{{ artist.name }} — Vibarr{% endblock %}
 {% block content %}
 {% import "_macros.html" as ui %}
-<p><a href="/ui/library">← Library</a></p>
+<p class="tap"><a href="/ui/library">← Library</a></p>
 <h1>{{ artist.name }}</h1>
-<p>{{ ui.artist_link(artist.id, "All videos, every status") }}</p>
+<p class="tap">{{ ui.artist_link(artist.id, "All videos, every status") }}</p>
 <dl class="facts">
   <dt>Known</dt><dd>{{ counts.known }}</dd>
   <dt>Obtained</dt><dd>{{ counts.obtained }}</dd>
@@ -13,6 +13,7 @@
 </dl>
 
 {% if videos %}
+<div class="table-scroll" role="region" aria-label="Videos" tabindex="0">
 <table class="videos">
   <thead>
     <tr>
@@ -59,6 +60,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
 <p class="muted">No known music videos for this artist yet.</p>
 {% endif %}

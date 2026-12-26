@@ -16,6 +16,7 @@
 <p>{{ removal.deletes|length }} downloaded video(s) will be deleted, with their sidecar files, after the next complete Lidarr sync.</p>
 {% if removal.deletes %}
 {% if removal.size_bytes %}<p class="muted">Total size: {{ removal.size_bytes|filesizeformat }}</p>{% endif %}
+<div class="table-scroll" role="region" aria-label="Files to delete" tabindex="0">
 <table class="grid">
   <thead><tr><th>Title</th><th>Artist</th><th>File</th></tr></thead>
   <tbody>
@@ -28,6 +29,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 
 <p>{{ removal.rejects|length }} video(s) without a file will be rejected.</p>

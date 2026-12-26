@@ -51,8 +51,8 @@
                     {% endif %}
                   {% endif %}
                 </td>
-                <td>{{ row.default_text or "—" }}</td>
-                <td>{{ row.applies }} · no restart</td>
+                <td data-label="Default">{{ row.default_text or "—" }}</td>
+                <td data-label="Takes effect">{{ row.applies }} · no restart</td>
               </tr>
             {% endfor %}
           </tbody>
@@ -97,6 +97,7 @@
     </form>
     {% if plex_failures %}
       <h3>Recent failures</h3>
+      <div class="table-scroll" role="region" aria-label="Recent failures" tabindex="0">
       <table class="grid">
         <thead><tr><th>When</th><th>Artist</th><th>Error</th></tr></thead>
         <tbody>
@@ -109,6 +110,7 @@
           {% endfor %}
         </tbody>
       </table>
+      </div>
     {% else %}
       <p class="muted">No Plex refresh failures recorded.</p>
     {% endif %}

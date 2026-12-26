@@ -11,6 +11,7 @@
   </p>
 
   {% if videos %}
+    <div class="table-scroll" role="region" aria-label="Dry run" tabindex="0">
     <table class="grid dryrun">
       <thead>
         <tr>
@@ -53,6 +54,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
   {% else %}
     <p>No pending videos: every approved video is already placed.</p>
   {% endif %}

@@ -19,6 +19,7 @@
 {% endif %}
 
 {% if videos %}
+<div class="table-scroll" role="region" aria-label="Videos" tabindex="0">
 <table class="videos">
   <thead>
     <tr>
@@ -97,6 +98,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 {{ ui.page_links(pager) }}
 {% elif filtered %}
 <p class="muted">No video matches this filter.</p>
