@@ -140,42 +140,49 @@ def _decide(
     actor: str,
 ) -> dict[str, object]:
     """Apply an approve/reject decision to the video and its candidate row."""
+    with db.transaction(conn):
+        _apply_decision(conn, row, decision=decision, actor=actor)
+    return video_payload(video_row(conn, str(row["video_id"])))
+
+
+def _apply_decision(
+    conn: sqlite3.Connection, row: sqlite3.Row, *, decision: str, actor: str
+) -> None:
+    """Write one approve/reject decision.  The caller holds the transaction."""
     now = _now()
     video_id = str(row["video_id"])
     new_status = "discovered" if decision == "approved" else "rejected"
-    with db.transaction(conn):
-        conn.execute(
-            "UPDATE video AS v SET decision = ?, status = CASE WHEN v.status = 'downloaded' "
-            f"OR {library.OBTAINED_SQL} THEN v.status ELSE ? END, "
-            # A human decision replaces the track-match rule's reason.
-            "error_message = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_message END, "
-            "error_class = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_class END, "
-            "updated_at = ? WHERE v.video_id = ?",
-            (decision, new_status, track_rule.REASON, track_rule.REASON, now, video_id),
+    conn.execute(
+        "UPDATE video AS v SET decision = ?, status = CASE WHEN v.status = 'downloaded' "
+        f"OR {library.OBTAINED_SQL} THEN v.status ELSE ? END, "
+        # A human decision replaces the track-match rule's reason.
+        "error_message = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_message END, "
+        "error_class = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_class END, "
+        "updated_at = ? WHERE v.video_id = ?",
+        (decision, new_status, track_rule.REASON, track_rule.REASON, now, video_id),
+    )
+    cancelled: dict[str, int] = {}
+    if decision == "rejected":
+        cancelled["cancelled_jobs"] = download_engine.cancel_refused_download_jobs(
+            conn, video_id, error="rejected by operator"
         )
-        cancelled: dict[str, int] = {}
-        if decision == "rejected":
-            cancelled["cancelled_jobs"] = download_engine.cancel_refused_download_jobs(
-                conn, video_id, error="rejected by operator"
-            )
-        conn.execute(
-            "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
-            "WHERE artist_id = ? AND video_id = ?",
-            (decision, now, actor, now, int(row["artist_id"]), video_id),
-        )
-        record_event(
-            conn,
-            kind=f"video_{decision}",
-            artist_id=int(row["artist_id"]),
-            video_id=video_id,
-            payload={
-                "actor": actor,
-                "previous_status": str(row["status"]),
-                "score": int(row["score"]) if row["score"] is not None else None,
-                **cancelled,
-            },
-        )
-    return video_payload(video_row(conn, video_id))
+    conn.execute(
+        "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
+        "WHERE artist_id = ? AND video_id = ?",
+        (decision, now, actor, now, int(row["artist_id"]), video_id),
+    )
+    record_event(
+        conn,
+        kind=f"video_{decision}",
+        artist_id=int(row["artist_id"]),
+        video_id=video_id,
+        payload={
+            "actor": actor,
+            "previous_status": str(row["status"]),
+            "score": int(row["score"]) if row["score"] is not None else None,
+            **cancelled,
+        },
+    )
 
 
 def approve_video(
@@ -289,6 +296,9 @@ def select_videos(
     pending_only: bool = False,
     class_filter: str | None = None,
     official_first: bool = False,
+    video_id: str | None = None,
+    track_ref_id: int | None = None,
+    album: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[int, list[sqlite3.Row]]:
@@ -312,6 +322,19 @@ def select_videos(
     if class_filter is not None:
         clauses.append("v.content_class = ?")
         parameters.append(class_filter)
+    if video_id is not None:
+        clauses.append("v.video_id = ?")
+        parameters.append(video_id)
+    if track_ref_id is not None:
+        clauses.append("v.track_ref_id = ?")
+        parameters.append(track_ref_id)
+    if album is not None:
+        # The upload's own album, or the album of the track it is linked to.
+        clauses.append(
+            "(v.album = ? OR EXISTS (SELECT 1 FROM track_ref x "
+            "WHERE x.id = v.track_ref_id AND x.album_title = ?))"
+        )
+        parameters.extend((album, album))
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     order_by = (
         "ORDER BY (v.content_class = 'official_music_video') DESC, v.score DESC, v.video_id ASC"
@@ -324,6 +347,27 @@ def select_videos(
         (*parameters, limit, offset),
     ).fetchall()
     return (int(total_row[0]) if total_row is not None else 0), list(rows)
+
+
+def select_pending(
+    conn: sqlite3.Connection,
+    *,
+    class_filter: str | None = None,
+    artist_id: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[int, list[sqlite3.Row]]:
+    """The review queue: the page and "Approve all" both use it, so they cannot disagree."""
+    return select_videos(
+        conn,
+        status_filter="discovered",
+        pending_only=True,
+        class_filter=class_filter,
+        artist_id=artist_id,
+        official_first=True,
+        limit=limit,
+        offset=offset,
+    )
 
 
 _IGNORABLE_STATUSES: tuple[str, ...] = ("discovered", "failed", "skipped", "queued")
