@@ -365,6 +365,23 @@ def check_bulk_filter(
         _artist_row(conn, artist_id)
 
 
+def relink_target(conn: sqlite3.Connection, row: sqlite3.Row, track_ref_id: int) -> sqlite3.Row:
+    """The track a video is to be linked to, which must be one of the same artist's."""
+    track = conn.execute(
+        "SELECT id, artist_id, title, title_variants, album_title, album_year, duration_ms "
+        "FROM track_ref WHERE id = ?",
+        (track_ref_id,),
+    ).fetchone()
+    if track is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="track not found")
+    if int(track["artist_id"]) != int(row["artist_id"]):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="track belongs to a different artist",
+        )
+    return cast(sqlite3.Row, track)
+
+
 def relink_video(
     conn: sqlite3.Connection,
     video_id: str,
@@ -381,18 +398,7 @@ def relink_video(
     now belongs to.
     """
     row = video_row(conn, video_id)
-    track = conn.execute(
-        "SELECT id, artist_id, title, title_variants, album_title, album_year, duration_ms "
-        "FROM track_ref WHERE id = ?",
-        (track_ref_id,),
-    ).fetchone()
-    if track is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="track not found")
-    if int(track["artist_id"]) != int(row["artist_id"]):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="track belongs to a different artist",
-        )
+    track = relink_target(conn, row, track_ref_id)
     duration_ms = track["duration_ms"]
     candidate_track = matching.TrackCandidate(
         track_ref_id=int(track["id"]),
