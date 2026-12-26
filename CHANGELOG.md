@@ -5,6 +5,25 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Review: approve a selection.** Tick videos on the review page, or all on the page, and press **Approve
+  selected**. A confirmation shows the count and what is skipped, then exactly those videos are approved and
+  you return to the same filter and page. Videos the track-match rule would refuse are skipped, as with
+  Approve all. No download starts by itself.
+- **Phone layout.** Every page fits a narrow screen: the menu wraps, wide tables scroll inside their own
+  box, buttons and fields are larger, and the score breakdown on review cards is folded. The layout at
+  1200 px and wider is unchanged.
+
+### Changed
+
+- Changing a review filter applies it at once. The Filter button still works without JavaScript.
+
+### Fixed
+
+- **Approve all showed the old count after a filter was picked** until Filter was pressed. The count now
+  follows the filter, and the button says when it is filtered.
+
 ## [0.10.0] — 2026-12-26
 
 ### Added

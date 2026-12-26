@@ -606,3 +606,15 @@ were open, what was decided, and what it costs. The three decisions the brief se
 89. **Gated tools use a preview value, not `confirm: true`.** A flag can be set without looking. Cost: two
     calls.
 90. **An agent's decision counts as the operator's** (`decided_by = 'user'`); the event names `mcp`.
+
+---
+
+## Review selection and phones (v0.11.0)
+
+91. **Approve selected applies the track-match rule, like Approve all.** A tick in a list is not a judgement
+    on the match; the card's own Approve still overrides it. Cost: an unmatched video needs its own Approve.
+92. **A selection is confirmed by its ids and covers one page.** A malformed or unknown id refuses the whole
+    request, and an empty selection does nothing. Cost: two steps, and a longer queue needs one pass per page.
+93. **The review script is inline and optional.** It ships inside the template, so it cannot be missing from
+    the image or out of date in a browser cache. Cost: a future Content-Security-Policy needs a hash or nonce
+    for it.
