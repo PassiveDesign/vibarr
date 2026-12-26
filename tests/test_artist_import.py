@@ -53,13 +53,14 @@ def artist_rows(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     }
 
 
-def test_import_stores_artists_and_only_file_backed_tracks(tmp_path: Path) -> None:
+def test_import_stores_artists_and_every_listed_track(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
     report = run_lidarr_import(settings)
     assert report.artists_seen == 4
     assert report.artists_inserted == 4
-    assert report.tracks_inserted == 4
-    assert report.tracks_skipped_fileless == 1
+    assert report.tracks_inserted == 5
+    assert report.tracks_fileless == 1
+    assert report.tracks_skipped_fileless == 0
     assert report.tracks_skipped_no_path == 0
 
     conn = make_conn(settings)
@@ -79,6 +80,7 @@ def test_import_stores_artists_and_only_file_backed_tracks(tmp_path: Path) -> No
     assert [str(row["title"]) for row in tracks] == [
         "Track One",
         "Track Two",
+        "Track Three",
         "Track Two",
         "Track Four",
     ]
@@ -90,8 +92,8 @@ def test_import_stores_artists_and_only_file_backed_tracks(tmp_path: Path) -> No
     assert int(tracks[0]["duration_ms"]) == 215000
     assert str(tracks[0]["album_title"]) == "Album One"
     assert int(tracks[0]["album_year"]) == 2010
-    fileless = conn.execute("SELECT id FROM track_ref WHERE lidarr_track_id = 13").fetchone()
-    assert fileless is None
+    fileless = conn.execute("SELECT * FROM track_ref WHERE lidarr_track_id = 13").fetchone()
+    assert (int(fileless["has_file"]), fileless["filename"], fileless["path"]) == (0, "", "")
 
 
 def test_import_is_idempotent(tmp_path: Path) -> None:
@@ -101,10 +103,10 @@ def test_import_is_idempotent(tmp_path: Path) -> None:
     assert second.artists_inserted == 0
     assert second.artists_updated == 4
     assert second.tracks_inserted == 0
-    assert second.tracks_updated == 4
+    assert second.tracks_updated == 5
     conn = make_conn(settings)
     assert conn.execute("SELECT COUNT(*) FROM artist").fetchone()[0] == 4
-    assert conn.execute("SELECT COUNT(*) FROM track_ref").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM track_ref").fetchone()[0] == 5
 
 
 def test_path_parity_mismatch_is_recorded(tmp_path: Path) -> None:
@@ -531,4 +533,105 @@ def test_name_match_still_adopts_a_namesake_row_without_ids(tmp_path: Path) -> N
     plex_only = _upsert_namesake(conn, plex_rating_key="902")
     assert _upsert_namesake(conn, mbid="fixture-mbid-1", lidarr_artist_id=1) == plex_only
     assert _artist_ids(conn) == {("fixture-mbid-1", 1): plex_only}
+    conn.close()
+
+
+class OneTrackLidarr(LidarrAdapter):
+    """One artist with one track whose file state the test sets."""
+
+    def __init__(
+        self, *, has_file: bool = False, track_file_id: int = 0, path: str | None = None
+    ) -> None:
+        """No transport: every read below is answered from memory."""
+        self.has_file = has_file
+        self.track_file_id = track_file_id
+        self.path = path
+
+    def artists(self) -> tuple[LidarrArtist, ...]:
+        return (
+            LidarrArtist(
+                id=1,
+                name="Artist One",
+                mbid="fixture-mbid-1",
+                sort_name=None,
+                monitored=True,
+                overview=None,
+                links=(),
+                track_file_count=int(self.has_file),
+            ),
+        )
+
+    def tracks(self, artist_id: int) -> tuple[LidarrTrack, ...]:
+        return (
+            LidarrTrack(
+                id=10,
+                artist_id=artist_id,
+                album_id=None,
+                mbid=None,
+                title="Track One",
+                duration_ms=215000,
+                absolute_track_number=1,
+                has_file=self.has_file,
+                track_file_id=self.track_file_id,
+                path=self.path,
+            ),
+        )
+
+    def albums(self, artist_id: int) -> dict[int, LidarrAlbum]:
+        return {}
+
+
+TRACK_PATH = "/music/Artist One/Album One/01 - Track One.flac"
+
+
+def _track_row(conn: sqlite3.Connection) -> tuple[int, int, str, str]:
+    row = conn.execute("SELECT id, has_file, filename, path FROM track_ref").fetchone()
+    return int(row["id"]), int(row["has_file"]), str(row["filename"]), str(row["path"])
+
+
+def test_a_fileless_track_that_gains_a_file_updates_in_place(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    sync.sync_from_lidarr(settings, conn, OneTrackLidarr())
+    track_id, has_file, filename, path = _track_row(conn)
+    assert (has_file, filename, path) == (0, "", "")
+
+    with_file = OneTrackLidarr(has_file=True, track_file_id=5, path=TRACK_PATH)
+    sync.sync_from_lidarr(settings, conn, with_file)
+    assert _track_row(conn) == (track_id, 1, "01 - Track One.flac", TRACK_PATH)
+    conn.close()
+
+
+def test_a_track_that_loses_its_file_stays_in_the_catalogue(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    with_file = OneTrackLidarr(has_file=True, track_file_id=5, path=TRACK_PATH)
+    sync.sync_from_lidarr(settings, conn, with_file)
+    track_id = _track_row(conn)[0]
+    conn.execute(
+        "INSERT INTO video (video_id, artist_id, content_type, title, status, track_ref_id, "
+        "created_at, updated_at) VALUES ('aaaaaaaaaa1', 1, 'music_video', 'Track One', "
+        "'discovered', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        (track_id,),
+    )
+
+    sync.sync_from_lidarr(settings, conn, OneTrackLidarr())
+    assert _track_row(conn) == (track_id, 0, "", "")
+    linked = conn.execute("SELECT track_ref_id FROM video").fetchone()
+    assert int(linked["track_ref_id"]) == track_id
+    conn.close()
+
+
+def test_a_missing_trackfile_path_keeps_the_stored_path(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    conn = make_conn(settings)
+    with_file = OneTrackLidarr(has_file=True, track_file_id=5, path=TRACK_PATH)
+    sync.sync_from_lidarr(settings, conn, with_file)
+    before = _track_row(conn)
+
+    report = sync.sync_from_lidarr(
+        settings, conn, OneTrackLidarr(has_file=True, track_file_id=5, path=None)
+    )
+    assert report.tracks_skipped_no_path == 1
+    assert _track_row(conn) == before
     conn.close()

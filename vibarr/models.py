@@ -93,6 +93,7 @@ class TrackRef:
     album_year: int | None = None
     duration_ms: int | None = None
     absolute_track_number: int | None = None
+    has_file: int = 1
     created_at: str = ""
     updated_at: str = ""
 

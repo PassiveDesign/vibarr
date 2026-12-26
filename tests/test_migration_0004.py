@@ -103,7 +103,7 @@ def test_migration_0004_adds_nullable_content_class_columns_and_keeps_every_row(
         conn.close()
     assert len(before_rows) == 5
 
-    assert db.migrate(db_path) == [4]
+    assert db.migrate(db_path) == [4, 5]
 
     conn = db.connect(db_path)
     try:
@@ -128,7 +128,7 @@ def test_migration_0004_adds_nullable_content_class_columns_and_keeps_every_row(
 def test_migration_0004_rerun_is_a_no_op_and_leaves_rows_unclassified(tmp_path: Path) -> None:
     db_path = tmp_path / "vibarr.db"
     _seed_0003_db(db_path, tmp_path)
-    assert db.migrate(db_path) == [4]
+    assert db.migrate(db_path) == [4, 5]
     assert db.migrate(db_path) == []
 
     conn = db.connect(db_path)

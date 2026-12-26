@@ -194,7 +194,7 @@ def test_populated_0001_db_survives_0002(tmp_path: Path) -> None:
         conn.close()
     assert len(before_rows) == len(STATUSES)
 
-    assert db.migrate(db_path) == [2, 3, 4]
+    assert db.migrate(db_path) == [2, 3, 4, 5]
 
     conn = db.connect(db_path)
     try:
@@ -241,7 +241,7 @@ def test_populated_0001_db_survives_0002(tmp_path: Path) -> None:
 
 def test_0002_is_not_reapplied(tmp_path: Path) -> None:
     db_path = tmp_path / "vibarr.db"
-    assert db.migrate(db_path) == [1, 2, 3, 4]
+    assert db.migrate(db_path) == [1, 2, 3, 4, 5]
     assert db.migrate(db_path) == []
     conn = db.connect(db_path)
     try:
@@ -251,4 +251,4 @@ def test_0002_is_not_reapplied(tmp_path: Path) -> None:
         }
     finally:
         conn.close()
-    assert versions == {1, 2, 3, 4}
+    assert versions == {1, 2, 3, 4, 5}

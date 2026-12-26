@@ -8,8 +8,9 @@ Import rules (plan §M1):
 * with ``VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS`` and inline output, an artist with no track
   files stays stored and visible but is not swept (``enabled = 0``);
 * ``enabled`` is derived on every Lidarr sync, and Plex never changes it;
-* **only tracks that have a file are imported** — a fileless track can never be matched or
-  named inline, and ``track_ref.filename``/``path`` are NOT NULL by design;
+* **every track Lidarr lists is imported**, with or without a file.  A fileless one has
+  ``has_file = 0`` and an empty ``filename`` and ``path``; it updates in place when a file
+  appears, and keeps its row when the file goes;
 * ``track_ref.filename`` and ``path`` are the exact strings from Lidarr's ``trackFile.path``
   (joined from ``/trackfile`` when the track resource omits the embedded object) — never
   re-derived from a naming template;
@@ -54,6 +55,8 @@ class SyncReport:
     artists_disabled_no_tracks: int = 0
     tracks_inserted: int = 0
     tracks_updated: int = 0
+    tracks_fileless: int = 0
+    #: Always 0 since v0.9.0; kept so the CLI's JSON keys do not change.
     tracks_skipped_fileless: int = 0
     tracks_skipped_no_path: int = 0
     path_parity_failures: int = 0
@@ -69,6 +72,7 @@ class SyncReport:
             ),
             tracks_inserted=self.tracks_inserted + other.tracks_inserted,
             tracks_updated=self.tracks_updated + other.tracks_updated,
+            tracks_fileless=self.tracks_fileless + other.tracks_fileless,
             tracks_skipped_fileless=self.tracks_skipped_fileless + other.tracks_skipped_fileless,
             tracks_skipped_no_path=self.tracks_skipped_no_path + other.tracks_skipped_no_path,
             path_parity_failures=self.path_parity_failures + other.path_parity_failures,
@@ -83,6 +87,7 @@ class SyncReport:
             "artists_disabled_no_tracks": self.artists_disabled_no_tracks,
             "tracks_inserted": self.tracks_inserted,
             "tracks_updated": self.tracks_updated,
+            "tracks_fileless": self.tracks_fileless,
             "tracks_skipped_fileless": self.tracks_skipped_fileless,
             "tracks_skipped_no_path": self.tracks_skipped_no_path,
             "path_parity_failures": self.path_parity_failures,
@@ -138,7 +143,7 @@ def sync_all(
 def sync_from_lidarr(
     settings: Settings, conn: sqlite3.Connection, adapter: LidarrAdapter
 ) -> SyncReport:
-    """Import every Lidarr artist and the tracks that have files."""
+    """Import every Lidarr artist and every track it lists, with or without a file."""
     artists = adapter.artists()
     counts = {
         "seen": 0,
@@ -147,7 +152,7 @@ def sync_from_lidarr(
         "disabled_no_tracks": 0,
         "tracks_inserted": 0,
         "tracks_updated": 0,
-        "skipped_fileless": 0,
+        "fileless": 0,
         "skipped_no_path": 0,
         "parity": 0,
     }
@@ -177,7 +182,7 @@ def sync_from_lidarr(
         track_counts = import_tracks(settings, conn, artist_id, tracks, albums)
         counts["tracks_inserted"] += track_counts["inserted"]
         counts["tracks_updated"] += track_counts["updated"]
-        counts["skipped_fileless"] += track_counts["skipped_fileless"]
+        counts["fileless"] += track_counts["fileless"]
         counts["skipped_no_path"] += track_counts["skipped_no_path"]
         counts["parity"] += track_counts["parity"]
 
@@ -188,7 +193,7 @@ def sync_from_lidarr(
         artists_disabled_no_tracks=counts["disabled_no_tracks"],
         tracks_inserted=counts["tracks_inserted"],
         tracks_updated=counts["tracks_updated"],
-        tracks_skipped_fileless=counts["skipped_fileless"],
+        tracks_fileless=counts["fileless"],
         tracks_skipped_no_path=counts["skipped_no_path"],
         path_parity_failures=counts["parity"],
     )
@@ -371,27 +376,33 @@ def import_tracks(
     tracks: tuple[LidarrTrack, ...],
     albums: dict[int, LidarrAlbum],
 ) -> dict[str, int]:
-    """Upsert every track that has a file; return the counters."""
+    """Upsert every listed track; return the counters.
+
+    A fileless track is stored with ``has_file = 0`` and an empty ``filename`` and ``path``.  It
+    updates in place when a file appears, and keeps its row when the file goes.  When Lidarr
+    reports a file but not its path, what an earlier sync stored is kept.
+    """
     counts = {
         "inserted": 0,
         "updated": 0,
-        "skipped_fileless": 0,
+        "fileless": 0,
         "skipped_no_path": 0,
         "parity": 0,
     }
     now = _now()
     for track in tracks:
-        if not track.has_file:
-            counts["skipped_fileless"] += 1
-            continue
-        if track.path is None:
+        path = track.path if track.has_file else None
+        # Lidarr reports a file but not its path: keep what an earlier sync stored.
+        path_unknown = path is None and (track.track_file_id or 0) > 0
+        if path_unknown:
             counts["skipped_no_path"] += 1
-            continue
-        if not _path_matches_music_dir(settings.music_dir, track.path):
+        elif path is None:
+            counts["fileless"] += 1
+        elif not _path_matches_music_dir(settings.music_dir, path):
             counts["parity"] += 1
             _record_path_parity(conn, settings, artist_id, track)
+        filename = Path(path).name if path is not None else ""
         album = albums.get(track.album_id) if track.album_id is not None else None
-        filename = Path(track.path).name
         existing = conn.execute(
             "SELECT id FROM track_ref WHERE lidarr_track_id = ?", (track.id,)
         ).fetchone()
@@ -399,8 +410,8 @@ def import_tracks(
             conn.execute(
                 "INSERT INTO track_ref (artist_id, lidarr_track_id, lidarr_album_id, mbid, "
                 "title, title_variants, album_title, album_year, duration_ms, "
-                "absolute_track_number, filename, path, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?)",
+                "absolute_track_number, has_file, filename, path, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     artist_id,
                     track.id,
@@ -411,8 +422,9 @@ def import_tracks(
                     album.year if album is not None else None,
                     track.duration_ms,
                     track.absolute_track_number,
+                    int(path is not None),
                     filename,
-                    track.path,
+                    path or "",
                     now,
                     now,
                 ),
@@ -422,7 +434,9 @@ def import_tracks(
             conn.execute(
                 "UPDATE track_ref SET artist_id = ?, lidarr_album_id = ?, mbid = ?, title = ?, "
                 "album_title = ?, album_year = ?, duration_ms = ?, absolute_track_number = ?, "
-                "filename = ?, path = ?, updated_at = ? WHERE id = ?",
+                "has_file = CASE WHEN ? THEN has_file ELSE ? END, "
+                "filename = CASE WHEN ? THEN filename ELSE ? END, "
+                "path = CASE WHEN ? THEN path ELSE ? END, updated_at = ? WHERE id = ?",
                 (
                     artist_id,
                     track.album_id,
@@ -432,8 +446,12 @@ def import_tracks(
                     album.year if album is not None else None,
                     track.duration_ms,
                     track.absolute_track_number,
+                    path_unknown,
+                    int(path is not None),
+                    path_unknown,
                     filename,
-                    track.path,
+                    path_unknown,
+                    path or "",
                     now,
                     int(existing["id"]),
                 ),

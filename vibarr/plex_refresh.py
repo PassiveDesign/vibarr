@@ -244,7 +244,7 @@ def artist_scan_path(
     """
     queries = (
         "SELECT path FROM video WHERE artist_id = ? AND path IS NOT NULL ORDER BY updated_at DESC",
-        "SELECT path FROM track_ref WHERE artist_id = ? ORDER BY id",
+        "SELECT path FROM track_ref WHERE artist_id = ? AND has_file = 1 ORDER BY id",
     )
     for sql in queries:
         for row in conn.execute(sql, (artist.id,)).fetchall():
