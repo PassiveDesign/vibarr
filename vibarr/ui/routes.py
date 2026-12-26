@@ -24,11 +24,12 @@ from fastapi.templating import Jinja2Templates
 
 from vibarr import channels, content, download, library, plex_refresh, worker
 from vibarr.api import routes_queue, routes_videos
-from vibarr.api.deps import get_db, get_settings
+from vibarr.api.deps import get_db, get_settings, get_store
 from vibarr.api.routes_artists import _artist_row, artist_summaries
 from vibarr.channels import UC_RE, parse_youtube_target
-from vibarr.config import Settings
+from vibarr.config import RUNTIME_FIELDS, Settings
 from vibarr.models import ChannelRole
+from vibarr.runtime_settings import ADVANCED_GROUP, SPECS, Change, SettingsStore, to_text
 
 logger = logging.getLogger("vibarr.ui")
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -444,6 +445,7 @@ def review_page(
             "classes": list(content.CLASSES),
             "artists": _pending_artists(conn, artist),
             "artist_id": artist,
+            "auto_accept": get_settings(request).score_auto_accept,
             "approve_all_url": _ui_url("/ui/review/approve-all", filters),
             "pager": _pager("/ui/review", filters, number, last),
             "keep": _set_params({**filters, "page": number}),
@@ -806,15 +808,59 @@ def base_context(request: Request) -> dict[str, object]:
     return {"plex_banner": banner}
 
 
-@router.get("/settings", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
-def settings_page(request: Request) -> HTMLResponse:
-    """Runtime state: queue pacing, the sweep schedule and Plex refresh health."""
+def _settings_groups(
+    store: SettingsStore, form: Mapping[str, str] | None, errors: Mapping[str, str]
+) -> list[dict[str, object]]:
+    """The settings in page order, grouped, with what each input should hold."""
+    groups: dict[str, list[dict[str, object]]] = {}
+    for entry in store.describe():
+        name = str(entry["name"])
+        text = to_text(entry["value"])
+        if form is not None and entry["editable"]:
+            text = form.get(name, text)
+        unused = entry["saved_unused"]
+        groups.setdefault(str(entry["group"]), []).append(
+            {
+                **entry,
+                "text": text,
+                "default_text": to_text(entry["default"]),
+                "unused_text": None if unused is None else to_text(unused),
+                "error": errors.get(name),
+            }
+        )
+    return [
+        {
+            "name": group,
+            "rows": rows,
+            "advanced": group == ADVANCED_GROUP,
+            "has_error": any(row["error"] for row in rows),
+        }
+        for group, rows in groups.items()
+    ]
+
+
+def _settings_page(
+    request: Request,
+    *,
+    form: Mapping[str, str] | None = None,
+    errors: Mapping[str, str] | None = None,
+    saved: bool = False,
+    stale: bool = False,
+    status_code: int = 200,
+) -> HTMLResponse:
     conn = get_db(request)
     settings = get_settings(request)
+    store = get_store(request)
     failures = [dict(failure) for failure in plex_refresh.recent_failures(conn)]
     context: dict[str, object] = {
         **base_context(request),
         "settings": settings,
+        "groups": _settings_groups(store, form, errors or {}),
+        "version": store.version,
+        "problems": store.problems,
+        "errors": errors,
+        "saved": saved,
+        "stale": stale,
         "paused": download.paused(conn),
         "downloaded_last_hour": download.downloads_in_last_hour(conn),
         "next_sweep": next_sweep_at(settings),
@@ -823,7 +869,73 @@ def settings_page(request: Request) -> HTMLResponse:
         "plex_placements": len(plex_refresh.placed_artist_ids(conn)),
         "plex_failures": failures,
     }
-    return templates.TemplateResponse(request=request, name="settings.html", context=context)
+    return templates.TemplateResponse(
+        request=request, name="settings.html", context=context, status_code=status_code
+    )
+
+
+@router.get("/settings", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
+def settings_page(request: Request, saved: bool = False) -> HTMLResponse:
+    """The behaviour settings, queue pacing, the sweep schedule and Plex refresh health."""
+    return _settings_page(request, saved=saved)
+
+
+def _confirm_settings_page(
+    request: Request, change: Change, form: Mapping[str, str]
+) -> HTMLResponse:
+    """Show what a stricter track-match rule would remove.  Nothing has been saved."""
+    store = get_store(request)
+    reset = form.get("reset", "")
+    keep = {"seen": store.version}
+    if reset:
+        keep["reset"] = reset
+    else:
+        keep.update({name: to_text(new) for name, (_, new) in change.changed.items()})
+    return templates.TemplateResponse(
+        request=request,
+        name="settings_confirm.html",
+        context={
+            "changes": [
+                (SPECS[name].label, to_text(old), to_text(new))
+                for name, (old, new) in change.changed.items()
+            ],
+            "removal": change.removal,
+            "token": change.token,
+            "again": bool(form.get("confirm")),
+            "keep": keep,
+        },
+    )
+
+
+@router.post("/settings", dependencies=[Depends(require_ui_auth)])
+def save_settings_form(request: Request, form: FormFields) -> Response:
+    """Save the submitted settings, reset one, or ask first when files may be deleted."""
+    store = get_store(request)
+    reset = form.get("reset", "")
+    changes: dict[str, object] = (
+        {reset: None} if reset else {name: form[name] for name in RUNTIME_FIELDS if name in form}
+    )
+    change = store.apply(
+        get_db(request),
+        changes,
+        actor="user",
+        confirm=form.get("confirm") or None,
+        seen=form.get("seen", ""),
+    )
+    if change.status == "saved":
+        return RedirectResponse(
+            url="/ui/settings?saved=true", status_code=status.HTTP_303_SEE_OTHER
+        )
+    if change.status == "confirm":
+        return _confirm_settings_page(request, change, form)
+    if change.status == "stale":
+        return _settings_page(request, stale=True, status_code=status.HTTP_409_CONFLICT)
+    return _settings_page(
+        request,
+        form=form,
+        errors=change.errors,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+    )
 
 
 @router.post("/settings/plex-refresh", dependencies=[Depends(require_ui_auth)])

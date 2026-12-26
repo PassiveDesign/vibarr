@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Confirm settings — Vibarr{% endblock %}
+{% block content %}
+{% import "_macros.html" as ui %}
+<h1>Confirm: this can delete files</h1>
+{% if again %}
+<p class="warn">The list changed since you confirmed. Nothing was saved; check it again.</p>
+{% endif %}
+
+<ul>
+  {% for label, old, new in changes %}
+  <li>{{ label }}: {{ old }} → {{ new }}</li>
+  {% endfor %}
+</ul>
+
+<p>{{ removal.deletes|length }} downloaded video(s) will be deleted, with their sidecar files, after the next complete Lidarr sync.</p>
+{% if removal.deletes %}
+{% if removal.size_bytes %}<p class="muted">Total size: {{ removal.size_bytes|filesizeformat }}</p>{% endif %}
+<table class="grid">
+  <thead><tr><th>Title</th><th>Artist</th><th>File</th></tr></thead>
+  <tbody>
+    {% for item in removal.deletes %}
+    <tr>
+      <td>{{ ui.video_link(item.video_id, item.title) }}</td>
+      <td>{{ ui.artist_link(item.artist_id, item.artist) }}</td>
+      <td><code>{{ item.file }}</code></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<p>{{ removal.rejects|length }} video(s) without a file will be rejected.</p>
+{% if removal.rejects %}
+<details>
+  <summary>Show them</summary>
+  <ul>
+    {% for item in removal.rejects %}
+    <li>{{ ui.video_link(item.video_id, item.title) }} — {{ ui.artist_link(item.artist_id, item.artist) }}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+
+{% if removal.files_kept %}
+<p>{{ removal.files_kept }} unmatched file(s) stay, because they are outside the music-videos share or shared with another video.</p>
+{% endif %}
+
+<p class="muted">This list uses the tracks from the last sync. The next sync can change it. Approve or relink a video to keep it.</p>
+
+<form method="post" action="/ui/settings">
+  {{ ui.keep_fields(keep) }}
+  <input type="hidden" name="confirm" value="{{ token }}" />
+  <button type="submit">Save and allow deletion</button>
+  <a href="/ui/settings">Cancel</a>
+</form>
+{% endblock %}

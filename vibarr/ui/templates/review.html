@@ -35,7 +35,7 @@
           {% if video.candidate %} · source {{ video.candidate.source }}{% endif %}
         </p>
       </div>
-      <div class="score score-{{ 'auto' if (video.score or 0) >= 80 else 'review' }}">
+      <div class="score score-{{ 'auto' if (video.score or 0) >= auto_accept else 'review' }}">
         <span class="score-value">{{ video.score }}</span>
         <span class="score-label">score</span>
       </div>
