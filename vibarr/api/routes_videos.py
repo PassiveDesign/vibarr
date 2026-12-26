@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict
 from vibarr import content, db, library, matching, track_rule, worker
 from vibarr import download as download_engine
 from vibarr.api.deps import get_db, get_settings, require_api_key
-from vibarr.api.routes_artists import VIDEO_STATUSES
+from vibarr.api.routes_artists import VIDEO_STATUSES, _artist_row
 from vibarr.config import Settings
 from vibarr.discovery import record_event
 
@@ -48,6 +48,16 @@ _VIDEO_SELECT = (
     "LEFT JOIN track_ref t ON t.id = v.track_ref_id "
     "LEFT JOIN candidate c ON c.artist_id = v.artist_id AND c.video_id = v.video_id "
 )
+
+
+class ApproveAllRequest(BaseModel):
+    """The review filter, and the token of the dry run being confirmed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content_class: str | None = None
+    artist_id: int | None = None
+    confirm: str | None = None
 
 
 class RelinkRequest(BaseModel):
@@ -339,6 +349,19 @@ def approve_pending(
         },
     )
     return BulkApprovalResult(approved, tuple(skipped))
+
+
+def check_bulk_filter(
+    conn: sqlite3.Connection, content_class: str | None, artist_id: int | None
+) -> None:
+    """Refuse an unknown filter value: it must never widen the filter to everything."""
+    if content_class is not None and content_class not in content.CLASSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"unknown content class {content_class!r}",
+        )
+    if artist_id is not None:
+        _artist_row(conn, artist_id)
 
 
 def relink_video(
@@ -740,6 +763,51 @@ def list_videos(
 def get_video(request: Request, video_id: str) -> dict[str, object]:
     """One video with its full explanation."""
     return video_payload(video_row(get_db(request), video_id))
+
+
+def _dry_run(plan: BulkApprovalPlan) -> dict[str, object]:
+    return {
+        "dry_run": True,
+        "matched": plan.matched,
+        "ready": len(plan.ready),
+        "skipped": [item.as_dict() for item in plan.skipped],
+        "confirm": plan.token,
+    }
+
+
+@router.post("/videos/approve-all")
+def post_approve_all(request: Request, body: ApproveAllRequest) -> dict[str, object]:
+    """Approve the whole review filter: without ``confirm`` only a dry run."""
+    conn = get_db(request)
+    settings = get_settings(request)
+    check_bulk_filter(conn, body.content_class, body.artist_id)
+    if body.confirm is not None:
+        result = approve_pending(
+            settings,
+            conn,
+            token=body.confirm,
+            class_filter=body.content_class,
+            artist_id=body.artist_id,
+            actor="user",
+        )
+        if result is not None:
+            return {
+                "dry_run": False,
+                "approved": result.approved,
+                "skipped": [item.as_dict() for item in result.skipped],
+            }
+    plan = plan_bulk_approval(
+        settings, conn, class_filter=body.content_class, artist_id=body.artist_id
+    )
+    if body.confirm is None:
+        return _dry_run(plan)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            **_dry_run(plan),
+            "message": "The set of videos changed. Nothing was approved.",
+        },
+    )
 
 
 @router.post("/videos/{video_id}/approve")

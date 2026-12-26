@@ -17,7 +17,9 @@ from pydantic import BaseModel, ConfigDict
 from vibarr import channels, download, worker
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.channels import UC_RE, parse_youtube_target
+from vibarr.config import Settings
 from vibarr.models import ChannelRole
+from vibarr.scheduler import refresh_configured
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
 
@@ -186,9 +188,8 @@ def _artist_row(conn: sqlite3.Connection, artist_id: int) -> sqlite3.Row:
     return cast(sqlite3.Row, row)
 
 
-def _resolve_request_channel(request: Request, body: ChannelRequest) -> str:
-    settings = get_settings(request)
-    raw = (body.channel_id or body.url or "").strip()
+def _resolve_channel(settings: Settings, raw: str) -> str:
+    raw = raw.strip()
     if not raw:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -249,19 +250,25 @@ def list_artist_channels(request: Request, artist_id: int) -> dict[str, object]:
     }
 
 
-@router.post("/artists/{artist_id}/channels", status_code=status.HTTP_201_CREATED)
-def add_artist_channel(request: Request, artist_id: int, body: ChannelRequest) -> dict[str, object]:
-    """Add, override or verify a channel.  Operator input always wins over seeds."""
-    conn = get_db(request)
+def set_channel(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    artist_id: int,
+    *,
+    raw: str,
+    role: ChannelRole,
+    verified: bool,
+) -> dict[str, object]:
+    """Add, override or verify a channel given as an id or a URL."""
     _artist_row(conn, artist_id)
-    channel_id = _resolve_request_channel(request, body)
+    channel_id = _resolve_channel(settings, raw)
     channels.add_channel(
         conn,
         artist_id=artist_id,
         channel_id=channel_id,
-        role=body.role,
+        role=role,
         source="override",
-        verified=body.verified,
+        verified=verified,
         approved_by="user",
         url=channels.canonical_channel_url(channel_id),
     )
@@ -273,13 +280,50 @@ def add_artist_channel(request: Request, artist_id: int, body: ChannelRequest) -
     return {"artist_id": artist_id, "channel": channel_payload(row) if row is not None else None}
 
 
+@router.post("/artists/{artist_id}/channels", status_code=status.HTTP_201_CREATED)
+def add_artist_channel(request: Request, artist_id: int, body: ChannelRequest) -> dict[str, object]:
+    """Add, override or verify a channel.  Operator input always wins over seeds."""
+    return set_channel(
+        get_settings(request),
+        get_db(request),
+        artist_id,
+        raw=body.channel_id or body.url or "",
+        role=body.role,
+        verified=body.verified,
+    )
+
+
+def start_sync(
+    settings: Settings, conn: sqlite3.Connection, artist_id: int | None
+) -> dict[str, object]:
+    """Queue a sync of one artist's tracks, or of everything when ``artist_id`` is ``None``."""
+    if artist_id is not None:
+        _artist_row(conn, artist_id)
+        job_id = worker.enqueue(conn, "sync_tracks", {"artist_id": artist_id})
+        return {"artist_id": artist_id, "job_id": job_id, "status": "queued"}
+    if not refresh_configured(settings):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="no artist source is configured",
+        )
+    queued = worker.enqueue_if_absent(conn, "sync_artists")
+    return {
+        "artist_id": None,
+        "job_id": queued,
+        "status": "queued" if queued is not None else "already_queued",
+    }
+
+
 @router.post("/artists/{artist_id}/sync", status_code=status.HTTP_202_ACCEPTED)
 def sync_artist(request: Request, artist_id: int) -> dict[str, object]:
     """Queue a track refresh for one artist."""
-    conn = get_db(request)
-    _artist_row(conn, artist_id)
-    job_id = worker.enqueue(conn, "sync_tracks", {"artist_id": artist_id})
-    return {"artist_id": artist_id, "job_id": job_id, "status": "queued"}
+    return start_sync(get_settings(request), get_db(request), artist_id)
+
+
+@router.post("/sync", status_code=status.HTTP_202_ACCEPTED)
+def sync_everything(request: Request) -> dict[str, object]:
+    """Queue a full sync of the artists and their tracks."""
+    return start_sync(get_settings(request), get_db(request), None)
 
 
 @router.post("/artists/{artist_id}/dry-run")

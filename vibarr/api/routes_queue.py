@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from typing import cast
+from typing import cast, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
@@ -22,7 +22,9 @@ from pydantic import BaseModel, ConfigDict
 from vibarr import db, download, storage, worker
 from vibarr.adapters.ytdlp import terminate_active
 from vibarr.api.deps import get_db, get_settings, require_api_key
+from vibarr.api.routes_artists import JOB_STATES
 from vibarr.config import Settings
+from vibarr.models import JobType
 
 logger = logging.getLogger("vibarr.api.queue")
 
@@ -173,20 +175,36 @@ def cancel_job(conn: sqlite3.Connection, job_id: int, *, actor: str = "user") ->
     return job_payload(_job_row(conn, job_id))
 
 
-@router.get("/queue", dependencies=PROTECTED)
-def list_queue(
-    request: Request,
-    state_filter: str | None = Query(default=None, alias="state"),
-    limit: int = Query(default=100, ge=1, le=500),
+def queue_status(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    state: str | None = None,
+    job_type: str = "download",
+    limit: int = 100,
 ) -> dict[str, object]:
-    """Queued, running and recently finished jobs plus the global pause flag."""
-    conn = get_db(request)
-    clauses = ["type = 'download'"]
+    """The jobs of one type (or ``all``) with the pause state and the download pace."""
+    if job_type != "all" and job_type not in get_args(JobType):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"unknown job type {job_type!r}",
+        )
+    clauses: list[str] = []
     parameters: list[object] = []
-    if state_filter is not None:
+    if job_type != "all":
+        clauses.append("type = ?")
+        parameters.append(job_type)
+    type_where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    counts = {name: 0 for name in JOB_STATES}
+    for row in conn.execute(
+        f"SELECT state, COUNT(*) FROM job{type_where} GROUP BY state",  # noqa: S608
+        tuple(parameters),
+    ).fetchall():
+        counts[str(row[0])] = int(row[1])
+    if state is not None:
         clauses.append("state = ?")
-        parameters.append(state_filter)
-    where = f" WHERE {' AND '.join(clauses)}"
+        parameters.append(state)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     total_row = conn.execute(f"SELECT COUNT(*) FROM job{where}", tuple(parameters)).fetchone()
     rows = conn.execute(
         f"SELECT {_JOB_COLUMNS} FROM job{where} ORDER BY id DESC LIMIT ?",  # noqa: S608
@@ -195,14 +213,31 @@ def list_queue(
     return {
         "total": int(total_row[0]) if total_row is not None else 0,
         "paused": download.paused(conn),
-        "quiet_hours": str(request.app.state.settings.quiet_hours)
-        if hasattr(request.app.state, "settings")
-        else "",
-        "concurrency": int(request.app.state.settings.concurrency)
-        if hasattr(request.app.state, "settings")
-        else 0,
+        "pause_reason": download.pause_reason(conn),
+        "quiet_hours": str(settings.quiet_hours),
+        "concurrency": int(settings.concurrency),
+        "counts": counts,
+        "downloads_last_hour": download.downloads_in_last_hour(conn),
+        "max_downloads_per_hour": settings.max_downloads_per_hour,
         "jobs": [job_payload(row) for row in rows],
     }
+
+
+@router.get("/queue", dependencies=PROTECTED)
+def list_queue(
+    request: Request,
+    state_filter: str | None = Query(default=None, alias="state"),
+    job_type: str = Query(default="download", alias="type"),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, object]:
+    """Queued, running and recently finished jobs plus the global pause flag."""
+    return queue_status(
+        get_settings(request),
+        get_db(request),
+        state=state_filter,
+        job_type=job_type,
+        limit=limit,
+    )
 
 
 @router.post("/queue/pause", dependencies=PROTECTED)

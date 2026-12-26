@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from test_ui_review_navigation import V1, V2, V3, V4, V5, V6, V7, make_settings, seed
 
-from vibarr import db
+from vibarr import db, download, worker
 from vibarr.api.app import create_app
 from vibarr.api.routes_artists import artist_summaries
-from vibarr.api.routes_videos import select_pending
+from vibarr.api.routes_videos import plan_bulk_approval, select_pending
 from vibarr.config import Settings
 
 KEY = {"X-Api-Key": "test-api-key"}
@@ -106,3 +107,111 @@ def test_an_artists_tracks_are_listed_for_relink(tmp_path: Path) -> None:
         )
         assert linked.status_code == 200
         assert linked.json()["track_ref_id"] == 102
+
+
+def _dump(settings: Settings) -> list[str]:
+    conn = db.connect(settings.db_path)
+    dump = list(conn.iterdump())
+    conn.close()
+    return dump
+
+
+def test_approve_all_by_api_counts_first(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _client(settings) as client:
+        url = "/api/videos/approve-all"
+        conn = db.connect(settings.db_path)
+        plan = plan_bulk_approval(settings, conn, artist_id=1)
+        conn.close()
+        before = _dump(settings)
+
+        dry = client.post(url, json={"artist_id": 1}).json()
+        assert dry["dry_run"] is True
+        assert (dry["matched"], dry["ready"], len(dry["skipped"])) == (
+            plan.matched,
+            len(plan.ready),
+            len(plan.skipped),
+        )
+        assert dry["confirm"] == plan.token
+        assert dry["ready"] >= 2
+        assert _dump(settings) == before
+
+        assert client.post(url, json={"content_class": "nonsense"}).status_code == 422
+        assert client.post(url, json={"artist": 1}).status_code == 422
+        assert client.post(url, json={"artist_id": 99}).status_code == 404
+        assert client.post(url, json={}, headers={"X-Api-Key": "wrong"}).status_code == 401
+        assert _dump(settings) == before
+
+        ready = [str(row["video_id"]) for row in plan.ready]
+        client.post(f"/api/videos/{ready[0]}/reject")
+        stale = client.post(url, json={"artist_id": 1, "confirm": dry["confirm"]})
+        assert stale.status_code == 409
+        detail = stale.json()["detail"]
+        assert detail["message"] == "The set of videos changed. Nothing was approved."
+        assert detail["ready"] == dry["ready"] - 1
+        assert client.get("/api/videos?decision=approved").json()["total"] == 0
+
+        done = client.post(url, json={"artist_id": 1, "confirm": detail["confirm"]}).json()
+        assert (done["dry_run"], done["approved"]) == (False, dry["ready"] - 1)
+        approved = client.get("/api/videos?decision=approved").json()["videos"]
+        assert {video["video_id"] for video in approved} == set(ready[1:])
+
+
+def test_a_full_sync_is_queued_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = make_settings(tmp_path)
+    with _client(settings) as client:
+        refused = client.post("/api/sync")
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == "no artist source is configured"
+
+    configured = make_settings(
+        tmp_path / "second",
+        VIBARR_LIDARR_URL="http://lidarr.test",
+        VIBARR_LIDARR_API_KEY="k",
+    )
+    with _client(configured) as client:
+        first = client.post("/api/sync")
+        assert first.status_code == 202
+        assert first.json()["status"] == "queued"
+        assert isinstance(first.json()["job_id"], int)
+        again = client.post("/api/sync")
+        assert again.status_code == 202
+        assert again.json() == {"artist_id": None, "job_id": None, "status": "already_queued"}
+
+        one = client.post("/api/artists/1/sync")
+        assert one.status_code == 202
+        assert set(one.json()) == {"artist_id", "job_id", "status"}
+        assert (one.json()["artist_id"], one.json()["status"]) == (1, "queued")
+        assert client.post("/api/artists/99/sync").status_code == 404
+
+
+def test_queue_status_explains_a_pause_and_shows_other_jobs(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    with _client(settings) as client:
+        conn = db.connect(settings.db_path)
+        download_job = worker.enqueue(conn, "download", {"video_id": V1})
+        sync_job = worker.enqueue(conn, "sync_artists")
+        download.pause_queue(conn, actor="worker", reason="bot_check")
+        conn.close()
+
+        body = client.get("/api/queue").json()
+        assert (body["paused"], body["pause_reason"]) == (True, "bot_check")
+        assert [job["id"] for job in body["jobs"]] == [download_job]
+        assert body["total"] == 1
+        assert body["counts"] == {
+            "queued": 1,
+            "running": 0,
+            "done": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "dead": 0,
+        }
+        assert body["downloads_last_hour"] == 0
+        assert body["max_downloads_per_hour"] == settings.max_downloads_per_hour
+
+        everything = client.get("/api/queue?type=all").json()
+        assert [job["id"] for job in everything["jobs"]] == [sync_job, download_job]
+        assert everything["counts"]["queued"] == 2
+        syncs = client.get("/api/queue?type=sync_artists").json()
+        assert [job["id"] for job in syncs["jobs"]] == [sync_job]
+        assert client.get("/api/queue?type=nonsense").status_code == 422
