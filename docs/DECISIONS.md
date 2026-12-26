@@ -569,3 +569,14 @@ were open, what was decided, and what it costs. The three decisions the brief se
     and an unmatched inline file is only logged.
 79. **Approve and relink override the rule.** A relinked video that the rule had rejected returns to the review
     queue instead of downloading at once.
+
+---
+
+## Review and navigation (v0.10.0)
+
+80. **Approve all applies the track-match rule; single Approve still overrides it.** Confirming a count is
+    not a judgement about each video, and an approval protects a video from the rule for good. Cost:
+    videos of unknown duration must be approved one by one.
+81. **The confirmation is tied to the exact set of videos, not to the count.** If that set changes before
+    the button is pressed, nothing is approved and the new count is shown. Cost: during a discovery run
+    the confirmation may have to be repeated.

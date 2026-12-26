@@ -360,7 +360,8 @@ Full runbook, mapping tables, limitations and rollback: [`docs/plex-integration.
    scored; auto-accepted ones go straight to the download queue, the middle band waits in
    **/ui/review**, and rejects are logged with their signals.
 5. **Review.** Approve or reject in `/ui/review`; high-scoring picks show the whole score breakdown so a wrong
-   call is visible before anything is downloaded.
+   call is visible before anything is downloaded. Filter by artist or content class; **Approve all** approves
+   everything in the current filter after a confirmation.
 6. **Fix problems.** Open **/ui/problems**: failed downloads are listed with their error class, message, failed-at
    and failure count, and can be **Retried** or **Ignored**. Ignored videos are listed under
    `/ui/problems?view=ignored` and returned with **Unignore**. A failed download is no longer retried by any
@@ -407,7 +408,7 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
 
-`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password). `/ui/review?class=<name>` filters the review queue by content class (official videos first).
+`/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password). `/ui/review?class=<name>` filters the review queue by content class (official videos first) and `artist_id=<id>` by artist. `/ui/videos` shows every status and takes `artist_id`, `video_id`, `album` and `track_id`.
 
 ---
 

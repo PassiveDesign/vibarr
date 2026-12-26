@@ -5,6 +5,22 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Review: filter by artist**, combined with the content-class filter, and pages of 200. Approve and
+  Reject return to the same filter and page.
+- **Review: Approve all.** Approves every pending video of the current filter, on all pages, after a
+  confirmation with the count. Videos the track-match rule would refuse are skipped and listed with the
+  reason; approve one by hand to keep it. No download starts by itself.
+- **Linked pages.** Artist names open all their videos in every status. Artists, videos, albums, tracks
+  and jobs are linked on the artists, library, review, videos, problems, jobs, dry-run and settings
+  pages. `/ui/videos` takes `artist_id`, `video_id`, `album` and `track_id`; `/ui/jobs` takes `job_id`
+  and `video_id`.
+
+### Changed
+
+- Titles on these pages open Vibarr's own view; YouTube is a separate link beside them.
+
 ## [0.9.0] — 2026-12-26
 
 **Upgrading deletes files.** After the first complete Lidarr sync, downloaded videos in the music-videos
