@@ -22,11 +22,12 @@
       <span class="tagline">artist-first music-video archiver</span>
     </header>
     {% if plex_banner %}
+      {% import "_macros.html" as ui %}
       <div class="banner error">
         <strong>Plex refresh is failing.</strong>
         {% for failure in plex_banner %}
           <span class="banner-item">
-            {{ failure.artist or failure.artist_id }}: {{ failure.error }} ({{ failure.ts }})
+            {% if failure.artist_id is not none %}{{ ui.artist_link(failure.artist_id, failure.artist or failure.artist_id) }}{% else %}{{ failure.artist or failure.artist_id }}{% endif %}: {{ failure.error }} ({{ failure.ts }})
           </span>
         {% endfor %}
         <a href="/ui/settings">Details</a>

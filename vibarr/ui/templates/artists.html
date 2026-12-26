@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Artists — Vibarr{% endblock %}
 {% block content %}
+{% import "_macros.html" as ui %}
 <h1>Artists <span class="muted">({{ total }} connected)</span></h1>
 
 {% if artists %}
@@ -8,7 +9,7 @@
   {% for artist in artists %}
   <li class="artist-card" id="artist-{{ artist.id }}">
     <div class="artist-head">
-      <h2>{{ artist.name }}</h2>
+      <h2>{{ ui.artist_link(artist.id, artist.name) }}</h2>
       <span class="status {{ 'on' if artist.enabled else 'off' }}">
         {{ 'enabled' if artist.enabled else 'disabled' }}
       </span>

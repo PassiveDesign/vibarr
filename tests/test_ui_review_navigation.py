@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from vibarr import db, download
+from vibarr import db, download, plex_refresh
 from vibarr.api import routes_videos
 from vibarr.api.app import create_app
 from vibarr.config import Settings, load_settings
@@ -464,3 +464,107 @@ def test_jobs_page_filters_by_job_and_video(client: TestClient, conn: sqlite3.Co
     assert filtered.status_code == 200
     assert _job_rows(filtered.text) == ["11"]
     assert client.get("/ui/jobs").status_code == 200
+
+
+# --- links ----------------------------------------------------------------------------------
+
+
+def _page(client: TestClient, url: str) -> str:
+    response = client.get(url)
+    assert response.status_code == 200
+    return unescape(response.text)
+
+
+def _videos_href(**params: object) -> str:
+    return 'href="/ui/videos?' + "&".join(f"{k}={v}" for k, v in params.items()) + '"'
+
+
+def _youtube(video_id: str) -> str:
+    return f'href="https://www.youtube.com/watch?v={video_id}"'
+
+
+def test_artists_page_links_each_artist_to_all_their_videos(client: TestClient) -> None:
+    text = _page(client, "/ui/artists")
+    for artist_id, name in ((1, "Artist One"), (2, "Artist Two")):
+        assert f"{_videos_href(artist_id=artist_id)}>{name}</a>" in text
+
+
+def test_library_pages_link_artist_video_and_album(client: TestClient) -> None:
+    assert 'href="/ui/library/1">Artist One</a>' in _page(client, "/ui/library")
+    text = _page(client, "/ui/library/1")
+    assert f"{_videos_href(artist_id=1)}>All videos, every status</a>" in text
+    assert _videos_href(video_id=V6) in text
+    assert _youtube(V6) in text
+    assert f"{_videos_href(artist_id=1, album='R%26B%20%231')}>R&B #1</a>" in text
+
+
+def test_jobs_page_links_job_video_and_artist(client: TestClient, conn: sqlite3.Connection) -> None:
+    _job(conn, 11, f'{{"video_id": "{V1}"}}')
+    _job(conn, 12, '{"video_id": "zzzzzzzzzzz"}')
+    text = _page(client, "/ui/jobs")
+    assert 'href="/ui/jobs?job_id=11">11</a>' in text
+    assert f"{_videos_href(video_id=V1)}>Artist One - Song One (Official Music Video)</a>" in text
+    assert f"{_videos_href(artist_id=1)}>Artist One</a>" in text
+    assert _youtube(V1) in text
+    assert f"{_videos_href(video_id='zzzzzzzzzzz')}>zzzzzzzzzzz</a>" in text
+
+
+@pytest.mark.parametrize("view", ["failed", "ignored"])
+def test_problems_page_links_video_artist_album_and_jobs(
+    client: TestClient, conn: sqlite3.Connection, view: str
+) -> None:
+    conn.execute("UPDATE video SET status = ?, album = 'Album One' WHERE video_id = ?", (view, V1))
+    conn.commit()
+    text = _page(client, f"/ui/problems?view={view}")
+    assert _videos_href(video_id=V1) in text
+    assert _youtube(V1) in text
+    assert f"{_videos_href(artist_id=1)}>Artist One</a>" in text
+    assert f"{_videos_href(artist_id=1, album='Album%20One')}>Album One</a>" in text
+    assert f'href="/ui/jobs?video_id={V1}">jobs</a>' in text
+
+
+def test_review_page_links_video_artist_album_and_track(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    conn.execute(
+        "UPDATE video SET album = 'Album One', track_ref_id = 101 WHERE video_id = ?", (V1,)
+    )
+    conn.commit()
+    text = _page(client, "/ui/review")
+    assert _videos_href(video_id=V1) in text
+    assert _youtube(V1) in text
+    assert f"{_videos_href(artist_id=1)}>Artist One</a>" in text
+    assert f"{_videos_href(artist_id=1, album='Album%20One')}>Album One</a>" in text
+    assert f"{_videos_href(artist_id=1, track_id=101)}>Song One</a>" in text
+
+
+def test_videos_and_dryrun_pages_link_video_artist_and_track(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    routes_videos.approve_video(conn, V1)
+    routes_videos.relink_video(conn, V1, 101, settings=client.app.state.settings)
+    for url in ("/ui/videos", "/ui/dryrun"):
+        text = _page(client, url)
+        assert _videos_href(video_id=V1) in text, url
+        assert f"{_videos_href(artist_id=1)}>Artist One</a>" in text, url
+        assert f"{_videos_href(artist_id=1, track_id=101)}>Song One</a>" in text, url
+
+
+def test_plex_failures_link_the_artist_only_when_known(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    plex_refresh.record_event(
+        conn, plex_refresh.ArtistRefresh(artist_id=1, artist_name="Artist One", error="boom")
+    )
+    plex_refresh.record_section_event(
+        conn, plex_refresh.SectionRefresh(section_id=3, scanned=False, error="section boom")
+    )
+    conn.commit()
+    link = f"{_videos_href(artist_id=1)}>Artist One</a>"
+    settings_page = _page(client, "/ui/settings")
+    # Once in the banner, once in the failures table.
+    assert settings_page.count(link) == 2
+    assert ">video_section</a>" not in settings_page
+    banner = _page(client, "/ui/library")
+    assert link in banner
+    assert "video_section: section boom" in " ".join(banner.split())

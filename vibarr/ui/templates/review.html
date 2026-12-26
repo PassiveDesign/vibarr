@@ -22,14 +22,14 @@
       <img class="thumb" src="{{ video.thumb_url }}" alt="" loading="lazy" />
       {% endif %}
       <div class="review-title">
-        <h2>{{ video.title }}</h2>
+        <h2>{{ ui.video_link(video.video_id, video.title) }}</h2>
         {% if video.content_class %}<span class="chip chip-{{ video.content_class }}">{{ video.content_class }}</span>{% endif %}
         <p class="muted">
-          {{ video.artist }}{% if video.album %} — {{ video.album }}{% endif %}
+          {{ ui.artist_link(video.artist_id, video.artist) }}{% if video.album %} — {{ ui.album_link(video.artist_id, video.album) }}{% endif %}
           {% if video.year %} ({{ video.year }}){% endif %}
         </p>
         <p class="muted">
-          <a href="https://www.youtube.com/watch?v={{ video.video_id }}" rel="noreferrer">{{ video.video_id }}</a>
+          {{ ui.youtube_link(video.video_id, video.video_id) }}
           · {{ video.duration_s or '?' }} s
           · {{ video.views if video.views is not none else 'views unknown' }}
           {% if video.candidate %} · source {{ video.candidate.source }}{% endif %}
@@ -43,7 +43,7 @@
 
     <div class="track-match">
       {% if video.track_ref_id %}
-        linked to <strong>{{ video.track_title }}</strong>
+        linked to <strong>{{ ui.track_link(video.artist_id, video.track_ref_id, video.track_title) }}</strong>
         {% if video.match_confidence is not none %}
           <span class="muted">confidence {{ '%.2f'|format(video.match_confidence) }}</span>
         {% endif %}

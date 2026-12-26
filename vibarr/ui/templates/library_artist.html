@@ -1,8 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ artist.name }} — Vibarr{% endblock %}
 {% block content %}
+{% import "_macros.html" as ui %}
 <p><a href="/ui/library">← Library</a></p>
 <h1>{{ artist.name }}</h1>
+<p>{{ ui.artist_link(artist.id, "All videos, every status") }}</p>
 <dl class="facts">
   <dt>Known</dt><dd>{{ counts.known }}</dd>
   <dt>Obtained</dt><dd>{{ counts.obtained }}</dd>
@@ -32,10 +34,11 @@
         {% endif %}
       </td>
       <td>
-        <a href="https://www.youtube.com/watch?v={{ v.video_id }}" rel="noreferrer" target="_blank">{{ v.song_title or v.title }}</a>
+        {{ ui.video_link(v.video_id, v.song_title or v.title) }}
+        <small>{{ ui.youtube_link(v.video_id) }}</small>
         {% if v.content_class %}<span class="chip chip-{{ v.content_class }}">{{ v.content_class }}</span>{% endif %}
       </td>
-      <td>{{ v.album or "—" }}</td>
+      <td>{% if v.album %}{{ ui.album_link(artist.id, v.album) }}{% else %}—{% endif %}</td>
       <td>{{ v.year or "—" }}</td>
       <td>{% if v.duration_s %}{{ v.duration_s }}s{% else %}—{% endif %}</td>
       <td>{{ v.content_type }}</td>

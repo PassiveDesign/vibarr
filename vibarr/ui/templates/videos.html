@@ -41,11 +41,11 @@
         {% endif %}
       </td>
       <td>
-        <a href="https://www.youtube.com/watch?v={{ video.video_id }}" rel="noreferrer">{{ video.title }}</a>
+        {{ ui.video_link(video.video_id, video.title) }}
         {% if video.content_class %}<span class="chip chip-{{ video.content_class }}">{{ video.content_class }}</span>{% endif %}
-        <div class="muted">{{ video.video_id }}</div>
+        <div class="muted">{{ ui.youtube_link(video.video_id, video.video_id) }}</div>
       </td>
-      <td>{{ video.artist }}</td>
+      <td>{{ ui.artist_link(video.artist_id, video.artist) }}</td>
       <td><span class="status">{{ video.status }}</span></td>
       <td class="num">{{ video.score if video.score is not none else '—' }}</td>
       <td>{{ video.decision or 'pending' }}
@@ -53,7 +53,7 @@
       </td>
       <td>
         {% if video.track_ref_id %}
-          {{ video.track_title }}
+          {{ ui.track_link(video.artist_id, video.track_ref_id, video.track_title) }}
           {% if video.match_confidence is not none %}
             <div class="muted">confidence {{ '%.2f'|format(video.match_confidence) }}</div>
           {% endif %}

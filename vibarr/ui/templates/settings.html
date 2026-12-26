@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Settings · Vibarr{% endblock %}
 {% block content %}
+  {% import "_macros.html" as ui %}
   <h1>Settings</h1>
 
   <section class="panel">
@@ -48,7 +49,7 @@
           {% for failure in plex_failures %}
             <tr>
               <td>{{ failure.ts }}</td>
-              <td>{{ failure.artist or failure.artist_id }}</td>
+              <td>{% if failure.artist_id is not none %}{{ ui.artist_link(failure.artist_id, failure.artist or failure.artist_id) }}{% else %}{{ failure.artist or failure.artist_id }}{% endif %}</td>
               <td>{{ failure.error }}</td>
               <td><code>{{ failure.path or "—" }}</code></td>
             </tr>

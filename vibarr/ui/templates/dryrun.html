@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Dry run · Vibarr{% endblock %}
 {% block content %}
+  {% import "_macros.html" as ui %}
   <h1>Dry run</h1>
   <p class="muted">
     Every pending video's exact target filename and absolute path, for every placement mode.
@@ -23,13 +24,13 @@
         {% for video in videos %}
           <tr>
             <td>
-              <code>{{ video.video_id }}</code><br />
-              <span class="muted">{{ video.artist }}</span>
+              <code>{{ ui.video_link(video.video_id, video.video_id) }}</code><br />
+              <span class="muted">{{ ui.artist_link(video.artist_id, video.artist) }}</span>
             </td>
             <td>{{ video.song_title }}<br /><span class="muted">{{ video.content_type }}</span></td>
             <td>
               {% if video.track_match %}
-                {{ video.track_title }}
+                {{ ui.track_link(video.artist_id, video.track_ref_id, video.track_title) }}
               {% else %}
                 <span class="muted">unlinked</span>
               {% endif %}

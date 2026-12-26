@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Jobs — Vibarr{% endblock %}
 {% block content %}
+{% import "_macros.html" as ui %}
 <h1>Download queue <span class="muted">({{ jobs|length }} jobs)</span></h1>
 {% if filtered %}
 <p><a href="/ui/jobs">Show all jobs</a></p>
@@ -50,10 +51,13 @@
   <tbody>
     {% for job in jobs %}
     <tr id="job-{{ job.id }}">
-      <td class="num">{{ job.id }}</td>
+      <td class="num">{{ ui.job_link(job.id) }}</td>
       <td>
         {% if job.payload.video_id %}
-          <a href="https://www.youtube.com/watch?v={{ job.payload.video_id }}" rel="noreferrer">{{ job.payload.video_id }}</a>
+          {% set info = job_videos.get(job.payload.video_id) %}
+          {{ ui.video_link(job.payload.video_id, info.title if info else job.payload.video_id) }}
+          <small>{{ ui.youtube_link(job.payload.video_id) }}</small>
+          {% if info %}<div class="muted">{{ ui.artist_link(info.artist_id, info.artist) }}</div>{% endif %}
         {% else %}
           <span class="muted">—</span>
         {% endif %}
