@@ -335,9 +335,11 @@ class Worker(threading.Thread):
         *,
         poll_interval_s: float = POLL_INTERVAL_S,
         handlers: Mapping[str, Handler] | None = None,
+        current: Callable[[], Settings] | None = None,
     ) -> None:
         super().__init__(name="vibarr-worker", daemon=True)
         self._settings = settings
+        self._current = current if current is not None else (lambda: settings)
         self._poll_interval_s = poll_interval_s
         self._handlers = handlers
         self._stop_event = threading.Event()
@@ -350,7 +352,7 @@ class Worker(threading.Thread):
             while not self._stop_event.is_set():
                 try:
                     job_id = run_once(
-                        self._settings,
+                        self._current(),
                         self._conn,
                         self._handlers,
                         types=WORKER_JOB_TYPES,

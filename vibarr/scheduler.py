@@ -125,9 +125,7 @@ class NightlySweepScheduler:
         scheduler = BackgroundScheduler(timezone=self._settings.timezone)
         scheduler.add_job(
             self._tick,
-            trigger=CronTrigger.from_crontab(
-                self._settings.sweep_cron, timezone=self._settings.timezone
-            ),
+            trigger=self._trigger(self._settings),
             id=SWEEP_JOB_ID,
             name="Nightly download sweep",
             replace_existing=True,
@@ -144,6 +142,16 @@ class NightlySweepScheduler:
                 "sweep_cron": self._settings.sweep_cron,
             },
         )
+
+    def _trigger(self, settings: Settings) -> CronTrigger:
+        return CronTrigger.from_crontab(settings.sweep_cron, timezone=settings.timezone)
+
+    def apply(self, settings: Settings) -> None:
+        """Use changed settings; the sweep moves to the new schedule at once."""
+        moved = settings.sweep_cron != self._settings.sweep_cron
+        self._settings = settings
+        if moved and self._scheduler is not None:
+            self._scheduler.reschedule_job(SWEEP_JOB_ID, trigger=self._trigger(settings))
 
     def _tick(self) -> None:
         enqueue_sweep(self._settings)

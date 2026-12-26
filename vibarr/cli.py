@@ -28,6 +28,7 @@ from vibarr import (
     nfo,
     reclassify,
     rename,
+    runtime_settings,
     sync,
     upgrade,
     worker,
@@ -426,6 +427,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings = load_settings()
     configure_logging(settings)
     bind_role("cli")
+    if command not in {"serve", "migrate"}:  # ``serve`` applies saved values in the lifespan
+        settings = runtime_settings.effective_settings(settings)
 
     if command == "serve":
         return _serve(settings)

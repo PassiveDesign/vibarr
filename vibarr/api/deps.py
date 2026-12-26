@@ -11,6 +11,7 @@ from fastapi import Header, HTTPException, Request, status
 
 from vibarr import db
 from vibarr.config import Settings
+from vibarr.runtime_settings import SettingsStore
 
 logger = logging.getLogger("vibarr.api.auth")
 
@@ -21,6 +22,14 @@ def get_settings(request: Request) -> Settings:
     if not isinstance(settings, Settings):
         raise RuntimeError("application state is not initialised")
     return settings
+
+
+def get_store(request: Request) -> SettingsStore:
+    """The settings store the lifespan created."""
+    store = getattr(request.app.state, "settings_store", None)
+    if not isinstance(store, SettingsStore):
+        raise RuntimeError("application state is not initialised")
+    return store
 
 
 async def request_db(request: Request) -> AsyncIterator[None]:

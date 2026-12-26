@@ -30,6 +30,7 @@ from vibarr.api import (
 )
 from vibarr.config import Settings, load_settings, startup_warnings
 from vibarr.log import bind_role, configure_logging
+from vibarr.runtime_settings import SettingsStore
 from vibarr.scheduler import ArtistRefreshScheduler, NightlySweepScheduler, refresh_configured
 from vibarr.ui import routes as ui_routes
 from vibarr.worker import Worker, requeue_running
@@ -93,6 +94,14 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
 
         applied = db.migrate(runtime.db_path)
         conn = db.connect(runtime.db_path)
+        store = SettingsStore(runtime, conn)
+        runtime = store.current()
+        app.state.settings_store = store
+
+        def publish(changed: Settings) -> None:
+            app.state.settings = changed
+
+        store.subscribe(publish)
         removals = storage.cleanup_partial_files(runtime, conn)
         ytdlp_version = _ytdlp_version(runtime)
 
@@ -107,12 +116,13 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
         download_pool: download.DownloadPool | None = None
         if enable_background:
             requeued = requeue_running(conn)
-            worker_thread = Worker(runtime)
+            worker_thread = Worker(runtime, current=store.current)
             worker_thread.start()
-            download_pool = download.DownloadPool(runtime)
+            download_pool = download.DownloadPool(runtime, current=store.current)
             download_pool.start()
             sweep_scheduler = NightlySweepScheduler(runtime)
             sweep_scheduler.start()
+            store.subscribe(sweep_scheduler.apply)
             if refresh_configured(runtime):
                 scheduler = ArtistRefreshScheduler(runtime)
                 scheduler.start()

@@ -2454,3 +2454,12 @@ def test_a_missing_track_file_still_falls_back_as_unlinked(tmp_path: Path) -> No
     fallback = events(conn, "placement_fallback")
     assert [payload(event)["reason"] for event in fallback] == ["track_file_missing"]
     conn.close()
+
+
+def test_max_height_reaches_the_format_selector(tmp_path: Path) -> None:
+    def selector(settings: Settings) -> str:
+        argv = download.build_download_argv(settings, VIDEO_ID)
+        return argv[argv.index("--format") + 1]
+
+    assert "height<=720]" in selector(m3_settings(tmp_path, VIBARR_MAX_HEIGHT="720"))
+    assert "height<=1080]" in selector(m3_settings(tmp_path))

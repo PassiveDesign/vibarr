@@ -70,7 +70,7 @@ from vibarr.adapters.ytdlp import (
     YtDlpAdapter,
     cookies_session_copy,
 )
-from vibarr.config import AUTO_PLAYER_CLIENT, NfoProfile, Settings
+from vibarr.config import AUTO_PLAYER_CLIENT, MAX_CONCURRENCY, NfoProfile, Settings
 from vibarr.log import current_job_id, job_context
 from vibarr.models import ContentType
 
@@ -104,9 +104,6 @@ FAILURE_CLASSES: Final[tuple[str, ...]] = (
     "no_stream",
     "target_conflict",
 )
-
-#: The brief's format ladder: AVC video + AAC audio, ≤ 1080p, progressive mp4 fallback.
-FORMAT_SELECTOR: Final[str] = "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[ext=mp4]"
 
 #: Merge container and the documented MP4 mux position for the faststart flag (findings §1).
 MERGE_OUTPUT_FORMAT: Final[str] = "mp4"
@@ -373,6 +370,11 @@ def pot_provider_extractor_arg(settings: Settings) -> str:
     return f"{POT_EXTRACTOR_KEY}:disable=true"
 
 
+def format_selector(max_height: int) -> str:
+    """The brief's format ladder: AVC video up to ``max_height`` + AAC audio, mp4 fallback."""
+    return f"bv*[vcodec^=avc1][height<={max_height}]+ba[acodec^=mp4a]/b[ext=mp4]"
+
+
 def build_download_argv(
     settings: Settings,
     video_id: str,
@@ -396,7 +398,7 @@ def build_download_argv(
     argv = [
         str(binary),
         "--format",
-        FORMAT_SELECTOR,
+        format_selector(settings.max_height),
         "--merge-output-format",
         MERGE_OUTPUT_FORMAT,
         "--postprocessor-args",
@@ -2177,16 +2179,20 @@ class DownloadPool(threading.Thread):
         adapter: YtDlpAdapter | None = None,
         ffmpeg_runner: Runner | None = None,
         clock: Callable[[], datetime] | None = None,
+        current: Callable[[], Settings] | None = None,
     ) -> None:
         super().__init__(name="vibarr-downloads", daemon=True)
         self._settings = settings
+        #: The settings in force now; ``settings`` only supplies what cannot change at run time.
+        self._current = current if current is not None else (lambda: settings)
         self._poll_interval_s = poll_interval_s
         self._adapter = adapter
         self._ffmpeg_runner = ffmpeg_runner
         self._clock = clock
         self._stop_event = threading.Event()
+        # Threads start only when used; the claim limit enforces ``concurrency``.
         self._executor = ThreadPoolExecutor(
-            max_workers=settings.concurrency, thread_name_prefix="vibarr-dl"
+            max_workers=MAX_CONCURRENCY, thread_name_prefix="vibarr-dl"
         )
         self._futures: set[Future[DownloadOutcome]] = set()
         self._lock = threading.Lock()
@@ -2198,20 +2204,21 @@ class DownloadPool(threading.Thread):
         conn = db.connect(self._settings.db_path)
         try:
             while not self._stop_event.is_set():
+                settings = self._current()
                 moment = self._clock() if self._clock is not None else None
-                if paused(conn) or within_quiet_hours(self._settings, moment):
+                if paused(conn) or within_quiet_hours(settings, moment):
                     self._stop_event.wait(self._poll_interval_s)
                     continue
-                if self._pending() >= self._settings.concurrency:
+                if self._pending() >= settings.concurrency:
                     self._stop_event.wait(self._poll_interval_s)
                     continue
-                budget = download_claim_budget(self._settings, conn, moment)
+                budget = download_claim_budget(settings, conn, moment)
                 if budget.allowed <= 0:
                     if budget_exhausted(budget):
                         self._log_budget_spent(budget)
                     self._stop_event.wait(self._poll_interval_s)
                     continue
-                limit = min(budget.allowed, self._settings.concurrency - self._pending())
+                limit = min(budget.allowed, settings.concurrency - self._pending())
                 if limit <= 0:
                     self._stop_event.wait(self._poll_interval_s)
                     continue
@@ -2233,7 +2240,7 @@ class DownloadPool(threading.Thread):
                 for job_id, video_id in batch:
                     future = self._executor.submit(
                         _run_claimed_job,
-                        self._settings,
+                        settings,
                         job_id,
                         video_id,
                         adapter=adapter,

@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+from m3_fixtures import m3_settings, seed_library
 from test_track_rule import PLACED, listing, place_unmatched, run_sync
 
-from vibarr import db, track_rule
+from vibarr import cli, db, download, runtime_settings, track_rule, worker
 from vibarr.config import RUNTIME_FIELDS, Settings, load_settings
 from vibarr.runtime_settings import SPECS, SettingsStore
 
@@ -324,3 +331,119 @@ def test_an_env_rule_off_is_remembered(tmp_path: Path) -> None:
     later = SettingsStore(make_settings(tmp_path), conn)
     assert later.current().require_track_match is False
     conn.close()
+
+
+# --------------------------------------------------------------------------- live settings
+
+
+def wait_for(condition: Callable[[], bool], seconds: float = 10.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def test_the_pool_uses_changed_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = m3_settings(tmp_path)
+    conn = open_db(base)
+    for index in range(4):
+        seed_library(
+            conn,
+            base,
+            video_id=f"aaaaaaaaa{index:02d}",
+            song_title=f"Song {index}",
+            track_filename=f"track {index}.flac",
+        )
+    store = SettingsStore(base, conn)
+    store.apply(conn, {"quiet_hours": "00:00-12:00", "concurrency": 1}, actor="test")
+    release = threading.Event()
+    started: list[str] = []
+
+    def blocking(
+        settings: Settings, job_id: int, video_id: str, **kwargs: object
+    ) -> SimpleNamespace:
+        started.append(video_id)
+        release.wait(20)
+        return SimpleNamespace(outcome="failed")
+
+    monkeypatch.setattr(download, "_run_claimed_job", blocking)
+    download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    moment = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+    pool = download.DownloadPool(
+        base, poll_interval_s=0.02, clock=lambda: moment, current=store.current
+    )
+    pool.start()
+    try:
+        time.sleep(0.3)
+        assert started == []
+
+        store.apply(conn, {"quiet_hours": ""}, actor="test")
+        wait_for(lambda: len(started) == 1)
+        time.sleep(0.3)
+        assert len(started) == 1
+
+        store.apply(conn, {"concurrency": 3}, actor="test")
+        wait_for(lambda: len(started) == 3)
+        time.sleep(0.3)
+        assert len(started) == 3
+    finally:
+        release.set()
+        conn.execute("UPDATE job SET state = 'done'")
+        pool.stop()
+        conn.close()
+
+
+def test_the_worker_uses_changed_settings(tmp_path: Path) -> None:
+    base = make_settings(tmp_path)
+    conn = open_db(base)
+    store = SettingsStore(base, conn)
+    seen: list[int] = []
+
+    def record(
+        settings: Settings, job_conn: sqlite3.Connection, payload: Mapping[str, object]
+    ) -> None:
+        seen.append(settings.backfill_depth)
+
+    thread = worker.Worker(
+        base, poll_interval_s=0.02, handlers={"discover": record}, current=store.current
+    )
+    thread.start()
+    try:
+        worker.enqueue(conn, "discover", {})
+        wait_for(lambda: len(seen) == 1)
+        store.apply(conn, {"backfill_depth": 7}, actor="test")
+        worker.enqueue(conn, "discover", {})
+        wait_for(lambda: len(seen) == 2)
+    finally:
+        thread.stop()
+        conn.close()
+    assert seen == [30, 7]
+
+
+def test_cli_commands_use_saved_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VIBARR_DB_PATH", str(tmp_path / "config" / "vibarr.db"))
+    monkeypatch.setenv("VIBARR_MUSICVIDEOS_DIR", str(tmp_path / "musicvideos"))
+    monkeypatch.delenv("VIBARR_BACKFILL_DEPTH", raising=False)
+    received: list[int] = []
+
+    def fake(settings: Settings, artist_ids: object, limit: object) -> int:
+        received.append(settings.backfill_depth)
+        return 0
+
+    monkeypatch.setattr(cli, "_discover", fake)
+
+    assert cli.main(["discover"]) == 0
+    base = make_settings(tmp_path)
+    assert not base.db_path.exists()
+    conn = open_db(base)
+    put_row(conn, "backfill_depth", "7")
+    conn.close()
+    assert cli.main(["discover"]) == 0
+    assert received == [30, 7]
+
+    def locked(*args: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(runtime_settings, "_load", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        cli.main(["discover"])
