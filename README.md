@@ -114,9 +114,21 @@ docker run --rm -d --name vibarr -p 8484:8484 \
 
 ## Configure
 
-Everything is environment-only. Missing integration settings do not stop the service (`/api/health` must work
-for the container healthcheck); the dependent feature reports the problem when used. Invalid values fail fast
-with a message naming every offending variable.
+Deployment settings (paths, ports, URLs, keys) are environment-only. The behaviour settings, marked ✎ below, can
+also be edited on `/ui/settings` or through `PATCH /api/settings`, and apply without a restart. The order of
+precedence is:
+
+1. a variable that is set: it wins, and the page shows the setting read-only (changing it needs a restart);
+2. a value saved on the page or through the API (kept in the database);
+3. the default.
+
+An empty number, switch or schedule variable counts as not set; an empty `VIBARR_SCORE_KEYWORDS` means "no
+keywords". A change that could delete files (turning the track-match rule on, or lowering the duration tolerance
+while it is on) first shows the list and needs a confirmation.
+
+Missing integration settings do not stop the service (`/api/health` must work for the container healthcheck); the
+dependent feature reports the problem when used. Invalid values fail fast with a message naming every offending
+variable.
 
 ### Essentials
 
@@ -143,12 +155,12 @@ with a message naming every offending variable.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `VIBARR_CONCURRENCY` | `2` | concurrent yt-dlp processes (1–4) |
-| `VIBARR_MAX_DOWNLOADS_PER_HOUR` | `20` | rolling hourly cap |
-| `VIBARR_MAX_HEIGHT` | `1080` | quality cap in the format selector |
-| `VIBARR_SWEEP_CRON` | `30 3 * * *` | nightly sweep (crontab, five fields) |
-| `VIBARR_QUIET_HOURS` | `""` | `HH:MM-HH:MM` pauses downloads inside the window |
-| `VIBARR_BACKFILL_DEPTH` | `30` | newest N channel uploads considered per artist |
+| `VIBARR_CONCURRENCY` ✎ | `2` | concurrent yt-dlp processes (1–4) |
+| `VIBARR_MAX_DOWNLOADS_PER_HOUR` ✎ | `20` | rolling hourly cap |
+| `VIBARR_MAX_HEIGHT` ✎ | `1080` | quality cap in the format selector |
+| `VIBARR_SWEEP_CRON` ✎ | `30 3 * * *` | nightly sweep (crontab, five fields) |
+| `VIBARR_QUIET_HOURS` ✎ | `""` | `HH:MM-HH:MM` pauses downloads inside the window |
+| `VIBARR_BACKFILL_DEPTH` ✎ | `30` | newest N channel uploads considered per artist |
 | `VIBARR_COOKIES_FILE` | `""` | read-only cookie jar; copied writable per job, never logged |
 | `VIBARR_YTDLP_BIN` | `yt-dlp` | `<config>/tools/bin/yt-dlp` wins when present |
 | `VIBARR_YTDLP_PLAYER_CLIENT` | `auto` | `auto` = normal client, then one retry with `tv_embedded` on a bot check; an explicit player_client name pins it |
@@ -160,15 +172,15 @@ with a message naming every offending variable.
 | Variable | Default | Notes |
 |---|---|---|
 | `VIBARR_ARTIST_SOURCE` | `lidarr` | `lidarr`, `plex`, or `both` |
-| `VIBARR_CHANNEL_SEARCH` | `true` | search fallback; results need approval before they can auto-accept |
-| `VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS` | `true` | inline mode has nothing to attach to otherwise |
-| `VIBARR_SCORE_AUTO_ACCEPT` | `80` | score at or above ⇒ auto-accepted |
-| `VIBARR_SCORE_REVIEW_MIN` | `50` | at or above ⇒ review queue; below ⇒ rejected |
-| `VIBARR_SCORE_W_*` | see `.env.example` | individual signal weights |
-| `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
-| `VIBARR_DURATION_TOLERANCE_S` | `25` | hard duration ceiling for a match |
-| `VIBARR_REQUIRE_TRACK_MATCH` | `true` | only keep videos that match a track Lidarr lists (title and duration, with or without a file). Others are rejected as `no_track_match`, and **already downloaded ones are deleted** from `VIBARR_MUSICVIDEOS_DIR` after a complete Lidarr sync. Approve or relink a video to keep it. `false` = v0.8.1 behaviour |
-| `VIBARR_PROBE_TITLES` | `true` | probe a would-be auto-accepted candidate's real YouTube title through oEmbed before deciding; `false` classifies the stored title only (the review band is never probed in discovery) |
+| `VIBARR_CHANNEL_SEARCH` ✎ | `true` | search fallback; results need approval before they can auto-accept |
+| `VIBARR_SKIP_ARTISTS_WITHOUT_TRACKS` ✎ | `true` | inline mode has nothing to attach to otherwise |
+| `VIBARR_SCORE_AUTO_ACCEPT` ✎ | `80` | score at or above ⇒ auto-accepted |
+| `VIBARR_SCORE_REVIEW_MIN` ✎ | `50` | at or above ⇒ review queue; below ⇒ rejected |
+| `VIBARR_SCORE_W_*` ✎ | see `.env.example` | individual signal weights |
+| `VIBARR_SCORE_KEYWORDS` / `VIBARR_SCORE_KEYWORD_PENALTY` ✎ | see `.env.example` | title penalties (`live`, `lyric`, `karaoke`, …) |
+| `VIBARR_DURATION_TOLERANCE_S` ✎ | `25` | hard duration ceiling for a match |
+| `VIBARR_REQUIRE_TRACK_MATCH` ✎ | `true` | only keep videos that match a track Lidarr lists (title and duration, with or without a file). Others are rejected as `no_track_match`, and **already downloaded ones are deleted** from `VIBARR_MUSICVIDEOS_DIR` after a complete Lidarr sync. Approve or relink a video to keep it. `false` = v0.8.1 behaviour |
+| `VIBARR_PROBE_TITLES` ✎ | `true` | probe a would-be auto-accepted candidate's real YouTube title through oEmbed before deciding; `false` classifies the stored title only (the review band is never probed in discovery) |
 | `VIBARR_PROBE_TIMEOUT_S` | `5` | per-request oEmbed timeout in seconds (1–60; at most one retry) |
 | `VIBARR_PROBE_LIMIT` | `500` | default `N` for `classify-content --probe`: the most oEmbed titles one run fetches |
 | `VIBARR_WRITE_NFO` | `true` | Kodi-style musicvideo NFO + artwork beside each file |
@@ -180,7 +192,7 @@ with a message naming every offending variable.
 | Variable | Default | Notes |
 |---|---|---|
 | `VIBARR_NOTIFY_URL` | `""` | ntfy topic or webhook URL; empty = notifications off |
-| `VIBARR_DISK_WARN_PCT` | `10` | free-space warning threshold |
+| `VIBARR_DISK_WARN_PCT` ✎ | `10` | free-space warning threshold |
 | `VIBARR_PLEX_REFRESH_ARTIST_DEBOUNCE_S` | `600` | at most one scan+refresh per artist |
 | `VIBARR_PLEX_REFRESH_LIBRARY_DEBOUNCE_S` | `3600` | at most one library-wide listing/scan |
 | `VIBARR_LOG_LEVEL` | `INFO` | JSON logs on stderr |
@@ -406,7 +418,21 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `POST /api/plex/refresh` | queue one Plex scan + refresh pass |
 | `GET /api/plex/status` | refresh configuration, debounce windows, recent failures |
 | `GET /api/stats` | flat counts: artists, videos, candidates, jobs |
+| `GET /api/settings` | every behaviour setting with its value, source, default and when it takes effect; ignored saved values |
+| `PATCH /api/settings` | `{"values": {...}}`, all or none; `null` returns a setting to its default. 422 = invalid, 409 = confirm first |
 | `GET /metrics` | Prometheus exposition (also key-protected) |
+
+A change that can delete files answers 409 with the list and a token, and saves nothing:
+
+```bash
+curl -s -X PATCH -H "X-Api-Key: $VIBARR_API_KEY" -H "Content-Type: application/json" \
+  -d '{"values": {"require_track_match": true}}' localhost:8484/api/settings
+# 409 {"detail": {"message": "...", "changed": {...},
+#      "removal": {"deletes": [...], "rejects": [...], "files_kept": 0, "size_bytes": 0},
+#      "confirm": "<token>"}}
+curl -s -X PATCH -H "X-Api-Key: $VIBARR_API_KEY" -H "Content-Type: application/json" \
+  -d '{"values": {"require_track_match": true}, "confirm": "<token>"}' localhost:8484/api/settings
+```
 
 `/ui/*` serves the same data: `artists`, `library`, `problems`, `review`, `videos`, `jobs`, `dryrun`, `settings`. Start here: **/ui/library** (also what `/` and `/ui` redirect to); when `VIBARR_UI_PASSWORD` is set every `/ui/*` page asks for HTTP Basic (user `vibarr`, that password). `/ui/review?class=<name>` filters the review queue by content class (official videos first) and `artist_id=<id>` by artist. `/ui/videos` shows every status and takes `artist_id`, `video_id`, `album` and `track_id`.
 

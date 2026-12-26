@@ -580,3 +580,15 @@ were open, what was decided, and what it costs. The three decisions the brief se
 81. **The confirmation is tied to the exact set of videos, not to the count.** If that set changes before
     the button is pressed, nothing is approved and the new count is shown. Cost: during a discovery run
     the confirmation may have to be repeated.
+
+---
+
+## Runtime settings (v0.10.0)
+
+82. **The environment wins over the page.** Cost: a variable must be removed before the page can change the
+    setting.
+83. **Saved values use the existing `setting` table under `config.*`; there is no migration.**
+84. **Anything that makes the track rule stricter needs a confirmation tied to the exact list.** This includes
+    a lower duration tolerance.
+85. **The rule fails towards "off".** An environment `false` is remembered and an unreadable saved value counts
+    as off. Cost: the rule may stay off until someone turns it on.

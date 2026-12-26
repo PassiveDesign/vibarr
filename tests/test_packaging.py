@@ -12,7 +12,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from vibarr.config import Settings, load_settings
+from vibarr.config import RUNTIME_FIELDS, Settings, load_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "unraid" / "vibarr.xml"
@@ -214,6 +214,18 @@ def test_third_party_notice_covers_the_ejs_solver() -> None:
 def test_template_declares_the_require_track_match_field() -> None:
     configs = {config.get("Target"): config for config in _template().findall("Config")}
     field = configs["VIBARR_REQUIRE_TRACK_MATCH"]
-    assert field.get("Default") == "true"
+    assert field.get("Default") == ""
     assert field.get("Required") == "false"
     assert field.get("Type") == "Variable"
+
+
+def test_shipped_templates_leave_runtime_settings_unset() -> None:
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    configs = {config.get("Target"): config for config in _template().findall("Config")}
+    for name in RUNTIME_FIELDS:
+        variable = f"VIBARR_{name.upper()}"
+        assert any(line.startswith(f"# {variable}=") for line in lines), variable
+        assert not any(line.startswith(f"{variable}=") for line in lines), variable
+        if variable in configs:
+            assert configs[variable].get("Default") == "", variable
+            assert not (configs[variable].text or "").strip(), variable

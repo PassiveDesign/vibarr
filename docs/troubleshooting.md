@@ -25,6 +25,8 @@ will fail with a clear error.
 | UI buttons answer 403 (log event `ui_origin_refused`) | the request's `Origin`/`Referer` does not match the host Vibarr sees | a reverse proxy must pass the original `Host` (including any non-default port) or set `X-Forwarded-Host` |
 | Permission denied writing `/music` | the dropped uid cannot write the share | set `VIBARR_PUID`/`VIBARR_PGID` to the owner of the share (Unraid: `99:100`) |
 | `no artist source configured` | neither Lidarr nor Plex is configured | set `VIBARR_LIDARR_URL` + `VIBARR_LIDARR_API_KEY` |
+| A setting is read-only on `/ui/settings` | its `VIBARR_*` variable is set, and a set variable wins | remove the variable or clear the template field, then restart |
+| A saved setting is ignored (log event `saved_setting_ignored`) | the stored value is invalid or unreadable, or the two score thresholds conflict | save the setting again on `/ui/settings`; an unreadable track-match value counts as off |
 
 ---
 

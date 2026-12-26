@@ -217,6 +217,18 @@ Upgrading the container: pull the new image and restart. Migrations are forward-
 start-up. There is no down-migration; a rollback to an older image means restoring `/config` from the backup
 taken before the upgrade.
 
+**Upgrading to v0.10.0.**
+
+- Variables you already set stay in force and show as read-only on `/ui/settings`. To edit such a setting on
+  the page, start v0.10.0 once, then remove the variable or clear the field, and restart.
+- `VIBARR_REQUIRE_TRACK_MATCH=false` is remembered: after removing it the rule stays off until you turn it on
+  at the page. It is remembered only once v0.10.0 has started with the variable set, so do not clear it
+  during the upgrade itself: that leaves the rule on, and it deletes without a confirmation.
+- `VIBARR_MAX_HEIGHT` now works; it was ignored before.
+- **Rolling back:** older versions ignore saved settings and refuse cleared (empty) number and switch
+  variables. Before a rollback set `VIBARR_REQUIRE_TRACK_MATCH` explicitly; without it v0.9.0 has the rule on
+  and deletes files.
+
 **Upgrading from v0.8.x to v0.9.0.** **The upgrade deletes files:** downloaded videos in the music-videos share
 that match no track Lidarr lists for their artist are removed with their sidecars. The first complete sync runs
 up to six hours after the start, or at once with `docker exec vibarr python -m vibarr.cli sync-artists`.

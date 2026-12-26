@@ -16,10 +16,23 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and jobs are linked on the artists, library, review, videos, problems, jobs, dry-run and settings
   pages. `/ui/videos` takes `artist_id`, `video_id`, `album` and `track_id`; `/ui/jobs` takes `job_id`
   and `video_id`.
+- **Settings page.** 24 behaviour settings are edited on `/ui/settings` and saved in the database. They
+  apply without a restart. A variable that is set wins and shows as read-only.
+- **Settings API:** `GET` and `PATCH /api/settings`.
+- **Confirmation before deletion.** A change that can make the track-match rule delete files shows the list
+  first and needs a confirmation tied to that list.
 
 ### Changed
 
 - Titles on these pages open Vibarr's own view; YouTube is a separate link beside them.
+- An empty number, switch or schedule variable now counts as not set instead of stopping the start-up.
+- The Unraid template leaves **Require track match**, **Sweep cron**, **Downloads per hour** and
+  **Concurrency** empty, and `.env.example` comments out the editable variables.
+- `/ui/settings` no longer shows directories, the yt-dlp path or Plex failure paths.
+
+### Fixed
+
+- `VIBARR_MAX_HEIGHT` had no effect: the format selector was fixed at 1080.
 
 ## [0.9.0] — 2026-12-26
 
