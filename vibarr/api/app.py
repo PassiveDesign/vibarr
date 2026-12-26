@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import subprocess
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -24,6 +24,7 @@ from vibarr.api import (
     metrics,
     routes_artists,
     routes_library,
+    routes_mcp,
     routes_plex,
     routes_queue,
     routes_settings,
@@ -89,7 +90,8 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
             logger.warning(warning, extra={"event": "config_warning"})
         if not runtime.api_key:
             logger.error(
-                "VIBARR_API_KEY is empty: protected API routes answer 503",
+                "VIBARR_API_KEY is empty: protected API routes answer 503 "
+                "and the MCP endpoint is off",
                 extra={"event": "config_error"},
             )
 
@@ -133,6 +135,9 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
                     extra={"event": "scheduler_disabled", "requeued_jobs": requeued},
                 )
 
+        manager = routes_mcp.new_session_manager(store) if runtime.api_key else None
+        app.state.mcp_manager = manager
+
         logger.info(
             "startup complete",
             extra={
@@ -143,10 +148,14 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
                 "worker": worker_thread is not None,
                 "download_pool": download_pool is not None,
                 "scheduler": scheduler is not None,
+                "mcp": manager is not None,
             },
         )
         try:
-            yield
+            async with AsyncExitStack() as stack:
+                if manager is not None:
+                    await stack.enter_async_context(manager.run())
+                yield
         finally:
             if scheduler is not None:
                 scheduler.shutdown()
@@ -175,6 +184,7 @@ def create_app(settings: Settings | None = None, *, enable_background: bool = Fa
     app.include_router(routes_queue.router)
     app.include_router(routes_plex.router)
     app.include_router(routes_settings.router)
+    app.include_router(routes_mcp.router)
     app.include_router(ui_routes.router)
     app.include_router(ui_routes.redirect_router)
     app.mount("/ui/static", StaticFiles(directory=_STATIC_DIR), name="ui-static")
