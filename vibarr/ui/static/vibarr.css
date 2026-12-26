@@ -212,6 +212,8 @@ label.check input { width: 1.15rem; height: 1.15rem; margin: 0; padding: 0; acce
 .bulk-bar { position: sticky; bottom: 0; z-index: 1; align-items: center; gap: 0.5rem 1rem; margin-top: 1rem; padding: 0.6rem 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
 html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }
 
+.signals-box > summary { display: none; }
+
 /* VIBARR-19: narrow screens.  Nothing here applies at 1200px and above. */
 @media (max-width: 1199px) {
   body { overflow-wrap: anywhere; }
@@ -248,4 +250,19 @@ html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }
   .settings-form td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
   .settings-form input[type="text"] { min-width: 0; }
   .settings-form input, .settings-form select { width: 100%; }
+
+  .signals-box > summary { display: list-item; }
+}
+
+@media (max-width: 600px) {
+  .review-card { padding: 0.75rem; }
+  .review-head { flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+  .review-head .thumb { width: 45%; max-width: 160px; height: auto; aspect-ratio: 16 / 9; }
+  .review-head .score { flex-direction: row; gap: 0.4rem; margin-left: auto; }
+  .review-title { order: 1; flex: 1 0 100%; }
+  .review-card .actions form { flex: 1 1 auto; }
+  .review-card .actions button { width: 100%; }
+  .class-filter label, .override label { flex: 1 1 100%; }
+  .bulk-bar { padding: 0.4rem 0.75rem; }
+  .bulk-bar button { flex: 1 1 100%; }
 }

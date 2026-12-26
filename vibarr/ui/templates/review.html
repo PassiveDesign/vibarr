@@ -55,6 +55,8 @@
     </div>
 
     {% if video.signals %}
+    <details class="signals-box" open>
+      <summary>Score breakdown</summary>
     <table class="signals">
       <thead>
         <tr><th>signal</th><th>detail</th><th class="num">points</th></tr>
@@ -95,6 +97,7 @@
         {% endif %}
       </tbody>
     </table>
+    </details>
     {% endif %}
 
     <div class="actions">
@@ -151,6 +154,13 @@
       document.getElementById("select-all-label").hidden = false;
       showCount();
     }
+
+    const narrow = window.matchMedia("(max-width: 960px)");
+    const fold = () => {
+      for (const box of document.querySelectorAll(".signals-box")) box.open = !narrow.matches;
+    };
+    narrow.addEventListener("change", fold);
+    fold();
 
     // Back can restore ticks, and a filter that is not the one this list was made for.
     window.addEventListener("pageshow", () => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -18,6 +19,17 @@ from vibarr.api.app import create_app
 from vibarr.config import RUNTIME_FIELDS
 
 CSS = Path(__file__).parents[1] / "vibarr" / "ui" / "static" / "vibarr.css"
+SIGNALS = {
+    "version": 2,
+    "source_match": {"matched": True, "via": "imvdb", "points": 40},
+    "channel_role": {"role": "official", "points": 20},
+    "official_marker": {"matched": "official music video", "points": 10},
+    "duration": {"track_s": 214, "video_s": 212, "delta_s": 2, "band": 5, "points": 10},
+    "release_year": {"album_year": 2010, "published_year": 2010, "points": 5},
+    "views": {"video_views": 120000, "artist_median": 90000, "points": 5},
+    "keywords": {"hits": ["live"], "points": -20},
+    "hard_rejects": [],
+}
 
 
 @pytest.fixture
@@ -110,3 +122,14 @@ def test_narrow_rules_do_not_reach_the_desktop() -> None:
         assert int(width.group(1)) <= 1199
     assert "min-height: 44px" in css
     assert "font-size: 16px" in css
+
+
+def test_the_score_breakdown_can_be_folded(client: TestClient, conn: sqlite3.Connection) -> None:
+    conn.execute("UPDATE video SET signals_json = ? WHERE video_id = ?", (json.dumps(SIGNALS), V1))
+    conn.commit()
+    page = client.get("/ui/review").text
+    assert re.search(
+        r'<details class="signals-box" open>\s*<summary>Score breakdown</summary>\s*'
+        r'<table class="signals">',
+        page,
+    )
