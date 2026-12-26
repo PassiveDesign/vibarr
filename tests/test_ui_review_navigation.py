@@ -1,0 +1,215 @@
+"""Review filters, "Approve all" and the links between the UI pages (VIBARR-18 M1)."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Iterator
+from html import unescape
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from vibarr import db
+from vibarr.api.app import create_app
+from vibarr.config import Settings, load_settings
+from vibarr.ui import routes as ui_routes
+
+NOW = "2026-12-10T00:00:00Z"
+V1, V2, V3, V4, V5, V6, V7 = (f"aaaaaaaaaa{n}" for n in range(1, 8))
+
+
+def make_settings(tmp_path: Path, **overrides: str) -> Settings:
+    environ = {
+        "VIBARR_DB_PATH": str(tmp_path / "config" / "vibarr.db"),
+        "VIBARR_MUSIC_DIR": str(tmp_path / "music"),
+        "VIBARR_MUSICVIDEOS_DIR": str(tmp_path / "musicvideos"),
+        "VIBARR_API_KEY": "test-api-key",
+        **overrides,
+    }
+    return load_settings(environ)
+
+
+def _video(
+    conn: sqlite3.Connection,
+    video_id: str,
+    artist_id: int,
+    title: str,
+    duration: int | None,
+    content_class: str | None,
+    *,
+    status: str = "discovered",
+    decision: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO video (video_id, artist_id, content_type, title, song_title, duration_s, "
+        "status, score, decision, content_class, created_at, updated_at) "
+        "VALUES (?, ?, 'music_video', ?, ?, ?, ?, 70, ?, ?, ?, ?)",
+        (video_id, artist_id, title, title, duration, status, decision, content_class, NOW, NOW),
+    )
+
+
+def seed(conn: sqlite3.Connection) -> None:
+    for artist_id, name in ((1, "Artist One"), (2, "Artist Two")):
+        conn.execute(
+            "INSERT INTO artist (id, name, enabled, has_track_files, created_at, updated_at) "
+            "VALUES (?, ?, 1, 1, ?, ?)",
+            (artist_id, name, NOW, NOW),
+        )
+    for track_id, artist_id, title, seconds, album in (
+        (101, 1, "Song One", 214, "Album One"),
+        (102, 1, "Song Two", 198, "Album One"),
+        (201, 2, "Other Song", 214, "Album Two"),
+    ):
+        conn.execute(
+            "INSERT INTO track_ref (id, artist_id, title, album_title, duration_ms, filename, "
+            "path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                track_id,
+                artist_id,
+                title,
+                album,
+                seconds * 1000,
+                f"{title}.flac",
+                f"/music/{title}.flac",
+                NOW,
+                NOW,
+            ),
+        )
+    pending = (
+        (V1, 1, "Artist One - Song One (Official Music Video)", 212, "official_music_video"),
+        (V2, 1, "Artist One - Song Two (Official Lyric Video)", 198, "official_lyric"),
+        (V3, 1, "Artist One - Unlisted Song", 200, "official_lyric"),
+        (V4, 1, "Artist One - Song One (Official Audio)", None, "official_audio"),
+        (V5, 2, "Artist Two - Other Song", 214, "official_music_video"),
+    )
+    for video_id, artist_id, title, duration, content_class in pending:
+        _video(conn, video_id, artist_id, title, duration, content_class)
+        conn.execute(
+            "INSERT INTO candidate (artist_id, video_id, source, title, duration_s, score, "
+            "status, signals_json, created_at, updated_at) "
+            "VALUES (?, ?, 'channel_enum', ?, ?, 70, 'pending', '{}', ?, ?)",
+            (artist_id, video_id, title, duration, NOW, NOW),
+        )
+    _video(
+        conn,
+        V6,
+        1,
+        "Artist One - Placed Song",
+        214,
+        None,
+        status="downloaded",
+        decision="auto",
+    )
+    conn.execute(
+        "UPDATE video SET path = '/videos/placed.mp4', album = 'R&B #1', track_ref_id = 101 "
+        "WHERE video_id = ?",
+        (V6,),
+    )
+    _video(
+        conn,
+        V7,
+        1,
+        "Artist One - Refused Song",
+        214,
+        None,
+        status="rejected",
+        decision="rejected",
+    )
+    conn.commit()
+
+
+def _client(settings: Settings) -> TestClient:
+    db.migrate(settings.db_path)
+    conn = db.connect(settings.db_path)
+    seed(conn)
+    conn.close()
+    return TestClient(create_app(settings), headers={"Origin": "http://testserver"})
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    with _client(make_settings(tmp_path)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def conn(client: TestClient) -> Iterator[sqlite3.Connection]:
+    connection = db.connect(client.app.state.settings.db_path)
+    yield connection
+    connection.close()
+
+
+def _shown(text: str) -> list[str]:
+    """The videos listed on a page, by their row or card anchor, in page order."""
+    return re.findall(r'id="video-(aaaaaaaaaa\d)"', text)
+
+
+def _decision(conn: sqlite3.Connection, video_id: str) -> str | None:
+    row = conn.execute("SELECT decision FROM video WHERE video_id = ?", (video_id,)).fetchone()
+    return None if row["decision"] is None else str(row["decision"])
+
+
+def _href(text: str, rel: str) -> str:
+    found = re.search(rf'href="([^"]*)" rel="{rel}"', text)
+    assert found is not None, f"no {rel} link"
+    return unescape(found.group(1))
+
+
+# --- review: artist filter and paging -------------------------------------------------------
+
+
+def test_review_filters_by_artist(client: TestClient) -> None:
+    page = client.get("/ui/review", params={"artist_id": "2"})
+    assert page.status_code == 200
+    assert _shown(page.text) == [V5]
+    assert "(1 pending)" in page.text
+
+
+def test_review_artist_filter_combines_with_the_class_filter(client: TestClient) -> None:
+    page = client.get("/ui/review", params={"artist_id": "1", "class": "official_lyric"})
+    assert sorted(_shown(page.text)) == [V2, V3]
+    assert re.search(r'value="official_lyric"\s+selected', page.text)
+    assert re.search(r'<option value="1"\s+selected', page.text)
+
+
+def test_review_filters_survive_pagination(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_routes, "REVIEW_PAGE_SIZE", 1)
+    first = client.get("/ui/review", params={"artist_id": "1", "class": "official_lyric"}).text
+    link = _href(first, "next")
+    assert "class=official_lyric" in link
+    assert "artist_id=1" in link
+    assert "page=2" in link
+    second = client.get(link).text
+    assert sorted(_shown(first) + _shown(second)) == [V2, V3]
+    assert "page=" not in _href(second, "prev")
+
+
+def test_review_actions_return_to_the_same_filter_and_page(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_routes, "REVIEW_PAGE_SIZE", 1)
+    fields = {"class": "official_lyric", "artist_id": "1", "page": "2"}
+    page = client.get("/ui/review", params=fields).text
+    for name, value in fields.items():
+        assert f'name="{name}" value="{value}"' in page
+    expected = "/ui/review?class=official_lyric&artist_id=1&page=2"
+    for action, video_id in (("approve", V2), ("reject", V3)):
+        done = client.post(f"/ui/review/{video_id}/{action}", data=fields, follow_redirects=False)
+        assert done.status_code == 303
+        assert done.headers["location"] == expected
+    plain = client.post(f"/ui/review/{V1}/approve", follow_redirects=False)
+    assert plain.headers["location"] == "/ui/review"
+    past_the_end = client.get("/ui/review", params={"page": "99"}).text
+    assert "page 2 of 2" in past_the_end
+    assert len(_shown(past_the_end)) == 1
+
+
+def test_review_accepts_an_empty_artist_and_refuses_a_bad_one(client: TestClient) -> None:
+    everything = client.get("/ui/review", params={"artist_id": ""})
+    assert everything.status_code == 200
+    assert sorted(_shown(everything.text)) == [V1, V2, V3, V4, V5]
+    assert client.get("/ui/review", params={"artist_id": "abc"}).status_code == 422

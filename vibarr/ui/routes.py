@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import secrets
+import sqlite3
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -132,6 +134,82 @@ async def form_fields(request: Request) -> dict[str, str]:
 
 
 FormFields = Annotated[dict[str, str], Depends(form_fields)]
+
+REVIEW_PAGE_SIZE = 200
+VIDEOS_PAGE_SIZE = 500
+_REVIEW_KEYS = ("class", "artist_id", "page")
+_VIDEOS_KEYS = ("artist_id", "video_id", "album", "track_id", "page")
+
+PageNumber = Annotated[int, Query(ge=1, le=1_000_000)]
+
+
+def _id_filter(raw: str, name: str) -> int | None:
+    """A numeric filter value; empty (what "All artists" submits) means no filter."""
+    value = raw.strip()
+    if not value:
+        return None
+    if not (value.isascii() and value.isdigit() and len(value) <= 18):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"{name} must be a number"
+        )
+    return int(value)
+
+
+def _set_params(params: Mapping[str, object]) -> dict[str, str]:
+    """The parameters worth keeping in a URL: not empty, and not page 1."""
+    return {
+        key: str(value)
+        for key, value in params.items()
+        if value not in (None, "") and not (key == "page" and str(value) == "1")
+    }
+
+
+def _ui_url(path: str, params: Mapping[str, object]) -> str:
+    query = urlencode(_set_params(params))
+    return f"{path}?{query}" if query else path
+
+
+def _return_url(form: Mapping[str, str]) -> str:
+    """Where a form goes back to: the filtered page it was sent from."""
+    if form.get("view") == "videos":
+        return _ui_url("/ui/videos", {key: form.get(key, "") for key in _VIDEOS_KEYS})
+    return _ui_url("/ui/review", {key: form.get(key, "") for key in _REVIEW_KEYS})
+
+
+def _fetch_page(
+    fetch: Callable[[int], tuple[int, list[sqlite3.Row]]], page: int, size: int
+) -> tuple[int, int, int, list[sqlite3.Row]]:
+    """``(page, last page, total, rows)``; a page past the end becomes the last page."""
+    total, rows = fetch((page - 1) * size)
+    last = max(1, (total + size - 1) // size)
+    if page > last:
+        page = last
+        total, rows = fetch((page - 1) * size)
+    return page, last, total, rows
+
+
+def _pager(path: str, params: Mapping[str, object], page: int, last: int) -> dict[str, object]:
+    return {
+        "page": page,
+        "last": last,
+        "previous": _ui_url(path, {**params, "page": page - 1}) if page > 1 else None,
+        "next": _ui_url(path, {**params, "page": page + 1}) if page < last else None,
+    }
+
+
+def _pending_artists(conn: sqlite3.Connection, selected: int | None) -> list[dict[str, object]]:
+    """Artists with pending videos, plus the selected one even when it has none left."""
+    rows = conn.execute(
+        "SELECT a.id, a.name, COUNT(v.video_id) AS pending FROM artist a "
+        "LEFT JOIN video v ON v.artist_id = a.id AND v.status = 'discovered' "
+        "AND v.decision IS NULL GROUP BY a.id HAVING COUNT(v.video_id) > 0 OR a.id = ? "
+        "ORDER BY a.name COLLATE NOCASE, a.id",
+        (selected,),
+    ).fetchall()
+    return [
+        {"id": int(row["id"]), "name": str(row["name"]), "pending": int(row["pending"])}
+        for row in rows
+    ]
 
 
 @router.post("/artists/{artist_id}/channels", dependencies=[Depends(require_ui_auth)])
@@ -336,18 +414,25 @@ def problems_unignore_form(request: Request, video_id: str, form: FormFields) ->
 def review_page(
     request: Request,
     content_class: str | None = Query(default=None, alias="class"),
+    artist_id: str = "",
+    page: PageNumber = 1,
 ) -> HTMLResponse:
-    """The pending review queue: score breakdown, thumbnail, approve/reject, class filter."""
+    """The pending review queue: score breakdown, thumbnail, approve/reject, filters."""
     conn = get_db(request)
     selected = content_class if content_class in content.CLASSES else None
-    total, rows = routes_videos.select_videos(
-        conn,
-        status_filter="discovered",
-        pending_only=True,
-        class_filter=selected,
-        official_first=True,
-        limit=200,
+    artist = _id_filter(artist_id, "artist_id")
+    number, last, total, rows = _fetch_page(
+        lambda offset: routes_videos.select_pending(
+            conn,
+            class_filter=selected,
+            artist_id=artist,
+            limit=REVIEW_PAGE_SIZE,
+            offset=offset,
+        ),
+        page,
+        REVIEW_PAGE_SIZE,
     )
+    filters: dict[str, object] = {"class": selected, "artist_id": artist}
     return templates.TemplateResponse(
         request=request,
         name="review.html",
@@ -356,22 +441,26 @@ def review_page(
             "total": total,
             "content_class": selected or "",
             "classes": list(content.CLASSES),
+            "artists": _pending_artists(conn, artist),
+            "artist_id": artist,
+            "pager": _pager("/ui/review", filters, number, last),
+            "keep": _set_params({**filters, "page": number}),
         },
     )
 
 
 @router.post("/review/{video_id}/approve", dependencies=[Depends(require_ui_auth)])
-def approve_video_form(request: Request, video_id: str) -> RedirectResponse:
+def approve_video_form(request: Request, video_id: str, form: FormFields) -> RedirectResponse:
     """Approve one candidate from the review queue."""
     routes_videos.approve_video(get_db(request), video_id, actor="user")
-    return RedirectResponse(url="/ui/review", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url=_return_url(form), status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/review/{video_id}/reject", dependencies=[Depends(require_ui_auth)])
-def reject_video_form(request: Request, video_id: str) -> RedirectResponse:
+def reject_video_form(request: Request, video_id: str, form: FormFields) -> RedirectResponse:
     """Reject one candidate from the review queue."""
     routes_videos.reject_video(get_db(request), video_id, actor="user")
-    return RedirectResponse(url="/ui/review", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url=_return_url(form), status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/videos", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])

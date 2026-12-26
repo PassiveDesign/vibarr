@@ -190,3 +190,7 @@ table.dryrun code { font-size: 0.78rem; word-break: break-all; }
 .chip { display: inline-block; font-size: 0.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); white-space: nowrap; }
 .chip-official_music_video { border-color: var(--ok); color: var(--ok); }
 .chip-class-filter { margin: 0.5rem 0 0.8rem; }
+
+/* VIBARR-18: internal links and paging */
+main a { color: var(--accent); }
+.pager { display: flex; gap: 1rem; align-items: baseline; margin: 1rem 0; }

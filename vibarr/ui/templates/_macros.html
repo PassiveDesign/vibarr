@@ -1,0 +1,32 @@
+{# Every internal link target lives here, so a page never builds one by hand. #}
+{% macro artist_link(id, name) -%}
+<a href="/ui/videos?artist_id={{ id }}">{{ name }}</a>
+{%- endmacro %}
+{% macro video_link(id, label) -%}
+<a href="/ui/videos?video_id={{ id|urlencode }}">{{ label }}</a>
+{%- endmacro %}
+{% macro album_link(artist_id, album) -%}
+<a href="/ui/videos?artist_id={{ artist_id }}&amp;album={{ album|urlencode }}">{{ album }}</a>
+{%- endmacro %}
+{% macro track_link(artist_id, track_id, title) -%}
+<a href="/ui/videos?artist_id={{ artist_id }}&amp;track_id={{ track_id }}">{{ title }}</a>
+{%- endmacro %}
+{% macro job_link(id) -%}
+<a href="/ui/jobs?job_id={{ id }}">{{ id }}</a>
+{%- endmacro %}
+{% macro video_jobs_link(video_id) -%}
+<a href="/ui/jobs?video_id={{ video_id|urlencode }}">jobs</a>
+{%- endmacro %}
+{% macro youtube_link(id, label="YouTube") -%}
+<a href="https://www.youtube.com/watch?v={{ id|urlencode }}" rel="noreferrer" target="_blank">{{ label }}</a>
+{%- endmacro %}
+{% macro keep_fields(keep) -%}
+{% for name, value in keep.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}" />{% endfor %}
+{%- endmacro %}
+{% macro page_links(pager) -%}
+{% if pager.last > 1 %}<nav class="pager">
+  {% if pager.previous %}<a href="{{ pager.previous }}" rel="prev">← Previous</a>{% endif %}
+  <span class="muted">page {{ pager.page }} of {{ pager.last }}</span>
+  {% if pager.next %}<a href="{{ pager.next }}" rel="next">Next →</a>{% endif %}
+</nav>{% endif %}
+{%- endmacro %}
