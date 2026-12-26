@@ -45,7 +45,9 @@ were open, what was decided, and what it costs. The three decisions the brief se
 7. **Deletion is opt-in and confined to files Vibarr created.** Only two categories may ever be removed: files
    inside the music-video tree (which Vibarr owns), and temps carrying Vibarr's marked name
    (`.vibarr-<8 characters>.part`) anywhere. A placed video inside an album directory is only deleted as part of
-   a relink you asked for. Every removal — including a refusal — is logged with its inputs.
+   a relink you asked for. Every removal — including a refusal — is logged with its inputs. Since v0.9.0 the
+   track-match rule also deletes, in the music-video tree only, plus the video's own album-folder link in
+   `symlink` mode (see 78).
 
 8. **Every naming or placement decision writes an audit row** with the inputs that produced it: mode, video id,
    track id, the exact track prefix reused, song title, content type, token, final path, `job_id`. "Why is this
@@ -70,7 +72,8 @@ were open, what was decided, and what it costs. The three decisions the brief se
 
 12. **Unmatched videos are placed in the global layout and marked `unlinked`.** Skipping them would lose them;
     guessing a track would misname them. A human relink moves the file inline afterwards, under the same atomic
-    rule, with both paths logged.
+    rule, with both paths logged. Since v0.9.0 this applies with `VIBARR_REQUIRE_TRACK_MATCH=false`, or when the
+   title and duration match but the confidence is too low to link.
 
 13. **`poster.jpg` / `fanart.jpg` are only written into Vibarr-owned artist folders**, never into album
     directories, where those exact filenames are what Plex and Lidarr already use for the album's own art.
@@ -548,3 +551,21 @@ were open, what was decided, and what it costs. The three decisions the brief se
     with pip in CI and in the build stage and never reaches the runtime image. Cost: `uv lock` must be run after
     every dependency or version change, indirect security fixes arrive only with `uv lock --upgrade`, and the build
     tools (`setuptools`, `wheel`, `hatchling`) and `uv`'s own download are not hash-checked.
+
+---
+
+## Track-match rule (v0.9.0)
+
+77. **Every track Lidarr lists is imported.** `has_file` was added instead of rebuilding `track_ref`, because a
+    rebuild would clear every link. Cost: `filename` and `path` are empty strings for fileless tracks, and tracks
+    Lidarr no longer lists still count.
+78. **The rule: match means title and duration, not the confidence floor.** It runs in discovery, at the download
+    claim and after a complete sync. The reason is stored in `error_class` (`no_track_match`). Nothing is rejected
+    by a sync or deleted for an artist when the Lidarr fetch failed or was incomplete (a track file without a path,
+    no track count, a list shorter than the count), returned no tracks, or the artist is not in Lidarr; a video a
+    human approved, rejected or relinked is never touched. These conditions stop rejection and deletion, not the
+    return of a rejected video that now matches. In `symlink` mode the link Vibarr created in the album folder is
+    removed too, only while it still points at the deleted video. Cost: a deleted file must be downloaded again,
+    and an unmatched inline file is only logged.
+79. **Approve and relink override the rule.** A relinked video that the rule had rejected returns to the review
+    queue instead of downloading at once.

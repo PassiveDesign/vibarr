@@ -19,6 +19,8 @@ and Plex is touched with exactly two documented calls (a partial scan and an ite
   MP4 with `moov` before `mdat`, so clients direct-play.
 - **Safe by design.** `.part` + atomic rename for every file, per-decision audit rows, a dry-run page that
   prints the exact target path before anything is written, and no deletion outside directories Vibarr created.
+  Files in the music-videos share that match no Lidarr track are deleted by default
+  (`VIBARR_REQUIRE_TRACK_MATCH`).
 - **Observable.** JSON logs with a `job_id` on every line, a `/metrics` endpoint with real counters, four
   optional notifications (batch finished, first failure per artist, bot check, disk low).
 

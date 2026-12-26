@@ -9,7 +9,7 @@ scheduled jobs.
 
 | When | What | Where it comes from |
 |---|---|---|
-| every 6 h | `sync_artists` — re-import artists and tracks, seed channels for anyone unresolved | `ArtistRefreshScheduler` |
+| every 6 h | `sync_artists` — re-import artists and tracks, re-check videos against them when `VIBARR_REQUIRE_TRACK_MATCH` is on, seed channels for anyone unresolved | `ArtistRefreshScheduler` |
 | `VIBARR_SWEEP_CRON` (default 03:30) | enqueue one `download` job per approved, unplaced video | `NightlySweepScheduler` |
 | continuously | the worker drains the queue; the download pool runs `VIBARR_CONCURRENCY` yt-dlp processes | `Worker`, `DownloadPool` |
 | after each batch | Plex partial scan + artist metadata refresh (debounced) | `plex_refresh` |
@@ -153,7 +153,12 @@ Cleanup rules Vibarr applies at every start and sweep:
 
 - only Vibarr's own orphaned `.vibarr-*.part` files older than one hour are removed from the music and music-video trees;
 - `.staging/<video_id>/` entries older than 7 days are removed;
-- nothing else is ever deleted. A file Vibarr placed is only removed when *you* relink it.
+- with `VIBARR_REQUIRE_TRACK_MATCH=true` (the default), a complete Lidarr sync deletes downloaded videos in the
+  music-videos share that match no track Lidarr lists for their artist, with their own sidecars; in `symlink`
+  mode also the link Vibarr created for them in the album folder. Audio, shared artwork, videos placed beside a
+  track and videos you approved or relinked are never deleted, and nothing is deleted for an artist whose Lidarr
+  track list is missing or incomplete;
+- nothing else is ever deleted. Otherwise a file Vibarr placed is only removed when *you* relink it.
 
 ---
 
@@ -211,6 +216,15 @@ state; the videos themselves are in the music/video shares.
 Upgrading the container: pull the new image and restart. Migrations are forward-only and idempotent, and run at
 start-up. There is no down-migration; a rollback to an older image means restoring `/config` from the backup
 taken before the upgrade.
+
+**Upgrading from v0.8.x to v0.9.0.** **The upgrade deletes files:** downloaded videos in the music-videos share
+that match no track Lidarr lists for their artist are removed with their sidecars. The first complete sync runs
+up to six hours after the start, or at once with `docker exec vibarr python -m vibarr.cli sync-artists`.
+
+- To keep everything, set `VIBARR_REQUIRE_TRACK_MATCH=false` *before* upgrading.
+- Back up `/config` first.
+- Approve or relink the videos you want to keep.
+- Every deletion is a `track_rule_deleted` event and log line.
 
 **Upgrading from v0.5.0 to v0.6.0.** v0.6.0 names music-videos-share files without the Plex type token
 (`Artist - Title.mp4`), so files placed by v0.5.0 need a one-off rename. After pulling and restarting:

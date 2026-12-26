@@ -31,7 +31,8 @@ The track prefix is never truncated, even at the 200-character cap — only the 
 
 There is also a second inline shape for videos that belong to the artist but not to a specific track
 (`<Artist>/<Album>/<Descriptive>-<Type>.mp4`), which Vibarr does not use by default: an unmatched video is
-placed in the global layout and marked `unlinked` instead, and only moves inline after you relink it to a track.
+rejected (`VIBARR_REQUIRE_TRACK_MATCH`, on by default). With the setting off it is placed in the global layout and
+marked `unlinked` instead, and only moves inline after you relink it to a track.
 
 ### Global — a music-video folder
 
@@ -65,7 +66,9 @@ disks entirely.
 **`symlink` mode is unsupported — use `inline` or `global`.** The setting is still accepted: it stores the file once
 (global layout) and places a symlink with the inline name beside the track when the video is downloaded. Relink,
 `rename-share` and `upgrade-share` do not create or repoint those links, and Plex's handling of symlinked media
-depends on the server configuration and has **not been verified on every platform**.
+depends on the server configuration and has **not been verified on every platform**. When the track-match rule
+deletes a video, it also removes the link Vibarr created for it in the album folder, if that link still points at
+the deleted file.
 
 ---
 
