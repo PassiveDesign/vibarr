@@ -233,7 +233,7 @@ def test_shipped_templates_leave_runtime_settings_unset() -> None:
 
 
 def test_every_file_names_the_same_version() -> None:
-    version = "0.10.0"
+    version = "0.11.0"
     project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
     assert project["version"] == version
     locked = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))["package"]

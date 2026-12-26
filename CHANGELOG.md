@@ -5,6 +5,8 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-27
+
 ### Added
 
 - **Review: approve a selection.** Tick videos on the review page, or all on the page, and press **Approve
