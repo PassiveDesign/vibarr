@@ -389,3 +389,78 @@ def test_approve_all_respects_the_download_budget_and_bad_filters(tmp_path: Path
         assert conn.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 3
         assert download.download_claim_budget(settings, conn).allowed == 1
         conn.close()
+
+
+# --- filtered videos and jobs views ---------------------------------------------------------
+
+
+def test_videos_page_shows_every_status_of_one_artist(client: TestClient) -> None:
+    page = client.get("/ui/videos", params={"artist_id": "1"})
+    assert page.status_code == 200
+    assert sorted(_shown(page.text)) == [V1, V2, V3, V4, V6, V7]
+    assert client.get("/ui/videos", params={"artist_id": "99"}).status_code == 404
+
+
+def test_videos_page_filters_by_video_album_and_track(client: TestClient) -> None:
+    for params, expected in (
+        ({"video_id": V2}, [V2]),
+        ({"album": "R&B #1"}, [V6]),
+        ({"album": "Album One"}, [V6]),
+        ({"track_id": "101"}, [V6]),
+    ):
+        assert _shown(client.get("/ui/videos", params=params).text) == expected, params
+
+
+def test_videos_filter_survives_pagination(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_routes, "VIDEOS_PAGE_SIZE", 2)
+    url: str | None = "/ui/videos?artist_id=1"
+    seen: list[str] = []
+    pages = 0
+    while url is not None:
+        text = client.get(url).text
+        seen += _shown(text)
+        pages += 1
+        url = _href(text, "next") if 'rel="next"' in text else None
+        assert url is None or "artist_id=1" in url
+    assert pages == 3
+    assert sorted(seen) == [V1, V2, V3, V4, V6, V7]
+
+
+def test_videos_actions_return_to_the_filtered_videos_page(client: TestClient) -> None:
+    fields = {"view": "videos", "artist_id": "1"}
+    assert 'name="view" value="videos"' in client.get("/ui/videos?artist_id=1").text
+    for path, data in (
+        (f"/ui/review/{V1}/approve", fields),
+        (f"/ui/review/{V2}/reject", fields),
+        (f"/ui/videos/{V3}/relink", {**fields, "track_ref_id": "101"}),
+    ):
+        done = client.post(path, data=data, follow_redirects=False)
+        assert done.status_code == 303
+        assert done.headers["location"] == "/ui/videos?artist_id=1"
+
+
+def _job(conn: sqlite3.Connection, job_id: int, payload: str) -> None:
+    conn.execute(
+        "INSERT INTO job (id, type, state, payload_json, attempts, max_attempts, priority, "
+        "created_at, updated_at) VALUES (?, 'download', 'queued', ?, 0, 3, 0, ?, ?)",
+        (job_id, payload, NOW, NOW),
+    )
+    conn.commit()
+
+
+def _job_rows(text: str) -> list[str]:
+    return re.findall(r'id="job-(\d+)"', text)
+
+
+def test_jobs_page_filters_by_job_and_video(client: TestClient, conn: sqlite3.Connection) -> None:
+    _job(conn, 11, f'{{"video_id": "{V1}"}}')
+    _job(conn, 12, f'{{"video_id": "{V2}"}}')
+    assert _job_rows(client.get("/ui/jobs", params={"job_id": "11"}).text) == ["11"]
+    assert _job_rows(client.get("/ui/jobs", params={"video_id": V2}).text) == ["12"]
+    _job(conn, 13, "not json")
+    filtered = client.get("/ui/jobs", params={"video_id": V1})
+    assert filtered.status_code == 200
+    assert _job_rows(filtered.text) == ["11"]
+    assert client.get("/ui/jobs").status_code == 200

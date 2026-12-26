@@ -1,7 +1,22 @@
 {% extends "base.html" %}
 {% block title %}Videos — Vibarr{% endblock %}
 {% block content %}
-<h1>Videos <span class="muted">({{ total }} discovered)</span></h1>
+{% import "_macros.html" as ui %}
+<h1>Videos <span class="muted">({{ total }})</span></h1>
+{% if filtered %}
+<p>
+  Showing
+  {% if artist %}artist {{ artist.name }}{% endif %}
+  {% if album %}album {{ album }}{% endif %}
+  {% if track_title %}track {{ track_title }}{% endif %}
+  {% if video_id %}video {{ video_id }}{% endif %}
+  · <a href="/ui/videos">Show all videos</a>
+  {% if artist %}
+  · <a href="/ui/library/{{ artist.id }}">Library</a>
+  · <a href="/ui/review?artist_id={{ artist.id }}">Review</a>
+  {% endif %}
+</p>
+{% endif %}
 
 {% if videos %}
 <table class="videos">
@@ -50,6 +65,7 @@
         {% set tracks = tracks_by_artist.get(video.artist_id, []) %}
         {% if tracks %}
         <form method="post" action="/ui/videos/{{ video.video_id }}/relink" class="relink">
+          {{ ui.keep_fields(keep) }}
           <select name="track_ref_id" required>
             {% for track in tracks %}
             <option value="{{ track.id }}" {% if track.id == video.track_ref_id %}selected{% endif %}>
@@ -65,11 +81,13 @@
         <div class="actions">
           {% if video.decision != 'approved' %}
           <form method="post" action="/ui/review/{{ video.video_id }}/approve">
+            {{ ui.keep_fields(keep) }}
             <button type="submit" class="small">Approve</button>
           </form>
           {% endif %}
           {% if video.decision != 'rejected' %}
           <form method="post" action="/ui/review/{{ video.video_id }}/reject">
+            {{ ui.keep_fields(keep) }}
             <button type="submit" class="small">Reject</button>
           </form>
           {% endif %}
@@ -79,6 +97,9 @@
     {% endfor %}
   </tbody>
 </table>
+{{ ui.page_links(pager) }}
+{% elif filtered %}
+<p class="muted">No video matches this filter.</p>
 {% else %}
 <p class="muted">No videos discovered yet. Run <code>python -m vibarr.cli discover</code>.</p>
 {% endif %}

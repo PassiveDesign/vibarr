@@ -2,6 +2,9 @@
 {% block title %}Jobs — Vibarr{% endblock %}
 {% block content %}
 <h1>Download queue <span class="muted">({{ jobs|length }} jobs)</span></h1>
+{% if filtered %}
+<p><a href="/ui/jobs">Show all jobs</a></p>
+{% endif %}
 
 <section class="pacing">
   <p>
@@ -75,6 +78,8 @@
     {% endfor %}
   </tbody>
 </table>
+{% elif filtered %}
+<p class="muted">No job matches this filter.</p>
 {% else %}
 <p class="muted">No download jobs yet. Use “Queue downloads” or wait for the nightly sweep.</p>
 {% endif %}

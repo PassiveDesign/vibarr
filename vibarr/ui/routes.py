@@ -565,20 +565,41 @@ def reject_video_form(request: Request, video_id: str, form: FormFields) -> Redi
 
 
 @router.get("/videos", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
-def videos_page(request: Request) -> HTMLResponse:
-    """Every discovered video with its status, score and the link-to-track action."""
+def videos_page(
+    request: Request,
+    artist_id: str = "",
+    video_id: str = "",
+    album: str = "",
+    track_id: str = "",
+    page: PageNumber = 1,
+) -> HTMLResponse:
+    """Every discovered video, filterable, with its status, score and the link-to-track action."""
     conn = get_db(request)
-    total, rows = routes_videos.select_videos(conn, limit=500)
+    artist = _id_filter(artist_id, "artist_id")
+    track = _id_filter(track_id, "track_id")
+    number, last, total, rows = _fetch_page(
+        lambda offset: routes_videos.select_videos(
+            conn,
+            artist_id=artist,
+            video_id=video_id or None,
+            album=album or None,
+            track_ref_id=track,
+            limit=VIDEOS_PAGE_SIZE,
+            offset=offset,
+        ),
+        page,
+        VIDEOS_PAGE_SIZE,
+    )
     videos = [routes_videos.video_payload(row) for row in rows]
     artist_ids = sorted({int(row["artist_id"]) for row in rows})
     tracks_by_artist: dict[int, list[dict[str, object]]] = {}
-    for artist_id in artist_ids:
+    for owner_id in artist_ids:
         track_rows = conn.execute(
             "SELECT id, title, album_title FROM track_ref WHERE artist_id = ? "
             "ORDER BY album_title, absolute_track_number, title",
-            (artist_id,),
+            (owner_id,),
         ).fetchall()
-        tracks_by_artist[artist_id] = [
+        tracks_by_artist[owner_id] = [
             {
                 "id": int(track["id"]),
                 "title": str(track["title"]),
@@ -586,10 +607,37 @@ def videos_page(request: Request) -> HTMLResponse:
             }
             for track in track_rows
         ]
+    filters: dict[str, object] = {
+        "artist_id": artist,
+        "video_id": video_id,
+        "album": album,
+        "track_id": track,
+    }
+    selected_artist = (
+        {"id": artist, "name": str(_artist_row(conn, artist)["name"])}
+        if artist is not None
+        else None
+    )
+    track_row = (
+        conn.execute("SELECT title FROM track_ref WHERE id = ?", (track,)).fetchone()
+        if track is not None
+        else None
+    )
     return templates.TemplateResponse(
         request=request,
         name="videos.html",
-        context={"videos": videos, "total": total, "tracks_by_artist": tracks_by_artist},
+        context={
+            "videos": videos,
+            "total": total,
+            "tracks_by_artist": tracks_by_artist,
+            "artist": selected_artist,
+            "track_title": str(track_row["title"]) if track_row is not None else "",
+            "video_id": video_id,
+            "album": album,
+            "filtered": bool(_set_params(filters)),
+            "pager": _pager("/ui/videos", filters, number, last),
+            "keep": {"view": "videos", **_set_params({**filters, "page": number})},
+        },
     )
 
 
@@ -608,19 +656,63 @@ def relink_video_form(request: Request, video_id: str, form: FormFields) -> Redi
         actor="user",
         settings=get_settings(request),
     )
-    return RedirectResponse(url="/ui/videos", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(
+        url=_return_url({**form, "view": "videos"}), status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+def _job_videos(
+    conn: sqlite3.Connection, jobs: list[dict[str, object]]
+) -> dict[str, dict[str, object]]:
+    """Title and artist of the videos the listed jobs name, by video id."""
+    ids: set[str] = set()
+    for job in jobs:
+        payload = job["payload"]
+        video_id = payload.get("video_id") if isinstance(payload, dict) else None
+        if isinstance(video_id, str):
+            ids.add(video_id)
+    if not ids:
+        return {}
+    marks = ", ".join("?" for _ in ids)
+    rows = conn.execute(
+        "SELECT v.video_id, v.title, v.artist_id, a.name FROM video v "
+        f"JOIN artist a ON a.id = v.artist_id WHERE v.video_id IN ({marks})",
+        tuple(sorted(ids)),
+    ).fetchall()
+    return {
+        str(row["video_id"]): {
+            "title": str(row["title"]),
+            "artist_id": int(row["artist_id"]),
+            "artist": str(row["name"]),
+        }
+        for row in rows
+    }
 
 
 @router.get("/jobs", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)])
-def jobs_page(request: Request) -> HTMLResponse:
+def jobs_page(request: Request, job_id: str = "", video_id: str = "") -> HTMLResponse:
     """The download queue: pacing state, per-job state, retry/cancel and check-now."""
     conn = get_db(request)
     settings = get_settings(request)
+    clauses = ["type = 'download'"]
+    parameters: list[object] = []
+    job = _id_filter(job_id, "job_id")
+    if job is not None:
+        clauses.append("id = ?")
+        parameters.append(job)
+    if video_id:
+        clauses.append(
+            "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.video_id') "
+            "END = ?"
+        )
+        parameters.append(video_id)
     rows = conn.execute(
         "SELECT id, type, state, payload_json, attempts, max_attempts, priority, "
         "next_attempt_at, log_path, error, created_at, updated_at FROM job "
-        "WHERE type = 'download' ORDER BY id DESC LIMIT 200"
+        f"WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT 200",
+        tuple(parameters),
     ).fetchall()
+    jobs = [routes_queue.job_payload(row) for row in rows]
     artists = conn.execute(
         "SELECT a.id, a.name, COUNT(v.video_id) AS pending FROM artist a "
         "JOIN video v ON v.artist_id = a.id "
@@ -632,7 +724,9 @@ def jobs_page(request: Request) -> HTMLResponse:
         request=request,
         name="jobs.html",
         context={
-            "jobs": [routes_queue.job_payload(row) for row in rows],
+            "jobs": jobs,
+            "job_videos": _job_videos(conn, jobs),
+            "filtered": job is not None or bool(video_id),
             "artists": [
                 {"id": int(row["id"]), "name": str(row["name"]), "pending": int(row["pending"])}
                 for row in artists
