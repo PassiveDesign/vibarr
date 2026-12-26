@@ -186,7 +186,8 @@ def _apply_decision(
     conn.execute(
         "UPDATE candidate SET status = ?, decided_at = ?, decided_by = ?, updated_at = ? "
         "WHERE artist_id = ? AND video_id = ?",
-        (decision, now, actor, now, int(row["artist_id"]), video_id),
+        # 'user' marks a decision discovery and the track rule must keep, whoever made it.
+        (decision, now, "user", now, int(row["artist_id"]), video_id),
     )
     record_event(
         conn,
@@ -572,7 +573,7 @@ def retry_video(
                 priority=download_engine.download_job_priority(content_class),
             )
             job_created = True
-        download_engine.mark_retry_state(conn, video_id, actor=actor)
+        download_engine.mark_retry_state(conn, video_id)
         record_event(
             conn,
             kind="video_retried",

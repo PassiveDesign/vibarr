@@ -128,7 +128,7 @@ def retry_job(
             (attempts + 1, priority, now, now, job_id),
         )
         if isinstance(video_id, str):
-            download.mark_retry_state(conn, video_id, actor=actor)
+            download.mark_retry_state(conn, video_id)
         _event(
             conn,
             "job_retried",
