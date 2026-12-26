@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
 from test_track_rule import PLACED, listing, place_unmatched, run_sync
 
 from vibarr import db, track_rule
-from vibarr.config import Settings, load_settings
+from vibarr.config import RUNTIME_FIELDS, Settings, load_settings
+from vibarr.runtime_settings import SPECS, SettingsStore
 
 NOW = "2026-12-10T00:00:00Z"
 #: Placed and matching; placed stray; the same, approved by a human; pending stray; placed with
@@ -152,4 +154,173 @@ def test_the_preview_keeps_what_the_rule_keeps(tmp_path: Path) -> None:
     preview = track_rule.preview_rule(settings, conn)
 
     assert (preview.deletes, preview.rejects, preview.files_kept) == ((), (), 2)
+    conn.close()
+
+
+# --------------------------------------------------------------------------- the store
+
+#: One valid value for every runtime setting, each different from its default.
+CHANGED: dict[str, object] = {
+    "score_auto_accept": 90,
+    "score_review_min": 40,
+    "score_keywords": ["live", "demo"],
+    "score_keyword_penalty": 30,
+    "duration_tolerance_s": 40,
+    "require_track_match": False,
+    "probe_titles": False,
+    "max_height": 720,
+    "max_downloads_per_hour": 5,
+    "concurrency": 3,
+    "quiet_hours": "01:00-02:00",
+    "sweep_cron": "15 4 * * *",
+    "disk_warn_pct": 5,
+    "backfill_depth": 12,
+    "channel_search": False,
+    "skip_artists_without_tracks": False,
+    "score_w_source": 41,
+    "score_w_channel_role": 21,
+    "score_w_official_marker": 16,
+    "score_w_duration_5": 21,
+    "score_w_duration_10": 13,
+    "score_w_duration_15": 6,
+    "score_w_release_year": 6,
+    "score_w_views": 6,
+}
+
+
+def saved_rows(conn: sqlite3.Connection) -> dict[str, object]:
+    return {
+        str(row["key"]): json.loads(str(row["value_json"]))
+        for row in conn.execute("SELECT * FROM setting WHERE key LIKE 'config.%'")
+    }
+
+
+def put_row(conn: sqlite3.Connection, name: str, value_json: str) -> None:
+    conn.execute(
+        "INSERT INTO setting (key, value_json, updated_at) VALUES (?, ?, ?)",
+        (f"config.{name}", value_json, NOW),
+    )
+
+
+def test_saved_values_survive_a_restart(tmp_path: Path) -> None:
+    base = make_settings(tmp_path)
+    conn = open_db(base)
+    assert set(SPECS) == set(RUNTIME_FIELDS) == set(CHANGED)
+    for name, value in CHANGED.items():
+        assert Settings.model_validate({name: value}) != Settings(), name
+
+    store = SettingsStore(base, conn)
+    change = store.apply(conn, CHANGED, actor="test")
+
+    assert change.status == "saved"
+    assert set(change.changed) == set(RUNTIME_FIELDS)
+    restarted = SettingsStore(base, conn)
+    for name in RUNTIME_FIELDS:
+        assert getattr(restarted.current(), name) == getattr(store.current(), name), name
+    assert restarted.current().score_keywords == ("live", "demo")
+    assert restarted.problems == ()
+    conn.close()
+
+
+def test_no_saved_row_means_the_default(tmp_path: Path) -> None:
+    base = make_settings(tmp_path)
+    conn = open_db(base)
+    store = SettingsStore(base, conn)
+    assert store.current() == base
+    assert saved_rows(conn) == {}
+    assert db.migrate(base.db_path) == []
+
+    form = {entry["name"]: entry["value"] for entry in store.describe()}
+    assert store.apply(conn, form, actor="test").status == "saved"
+    assert saved_rows(conn) == {}
+
+    store.apply(conn, {"concurrency": 3}, actor="test")
+    assert saved_rows(conn) == {"config.concurrency": 3}
+    store.apply(conn, {"concurrency": None}, actor="test")
+    assert saved_rows(conn) == {}
+    assert store.current().concurrency == 2
+    conn.close()
+
+
+def test_a_bad_saved_row_is_ignored_and_reported(tmp_path: Path) -> None:
+    base = make_settings(tmp_path)
+    conn = open_db(base)
+
+    put_row(conn, "concurrency", "99")
+    store = SettingsStore(base, conn)
+    assert store.current().concurrency == 2
+    assert store.problems == ("concurrency: must be 1–4",)
+
+    conn.execute("DELETE FROM setting")
+    put_row(conn, "score_review_min", "70")
+    put_row(conn, "score_auto_accept", "60")
+    store = SettingsStore(base, conn)
+    assert (store.current().score_review_min, store.current().score_auto_accept) == (50, 80)
+    assert len(store.problems) == 1
+
+    conn.execute("DELETE FROM setting")
+    put_row(conn, "require_track_match", "{broken")
+    store = SettingsStore(base, conn)
+    assert store.current().require_track_match is False
+    assert store.problems == ("require_track_match: is unreadable",)
+    conn.close()
+
+
+def test_the_environment_wins_and_is_not_overwritten(tmp_path: Path) -> None:
+    conn = open_db(make_settings(tmp_path))
+    put_row(conn, "score_auto_accept", "70")
+    base = make_settings(tmp_path, VIBARR_SCORE_AUTO_ACCEPT="90")
+
+    store = SettingsStore(base, conn)
+    assert store.current().score_auto_accept == 90
+    change = store.apply(conn, {"score_auto_accept": 75}, actor="test")
+    assert change.status == "invalid"
+    assert "VIBARR_SCORE_AUTO_ACCEPT" in change.errors["score_auto_accept"]
+    store.apply(conn, {"concurrency": 3}, actor="test")
+    assert saved_rows(conn)["config.score_auto_accept"] == 70
+
+    assert SettingsStore(make_settings(tmp_path), conn).current().score_auto_accept == 70
+    conn.close()
+
+
+def test_a_hidden_threshold_stays_saved_through_a_conflict(tmp_path: Path) -> None:
+    conn = open_db(make_settings(tmp_path))
+    put_row(conn, "score_auto_accept", "95")
+    put_row(conn, "score_review_min", "92")
+    base = make_settings(tmp_path, VIBARR_SCORE_AUTO_ACCEPT="90")
+
+    store = SettingsStore(base, conn)
+    assert store.current().score_review_min == 50
+    store.apply(conn, {"concurrency": 3}, actor="test")
+
+    assert saved_rows(conn) == {"config.score_auto_accept": 95, "config.concurrency": 3}
+    conn.close()
+
+
+def test_all_changes_are_saved_or_none(tmp_path: Path) -> None:
+    base = make_settings(tmp_path)
+    conn = open_db(base)
+    store = SettingsStore(base, conn)
+
+    change = store.apply(conn, {"max_height": 720, "concurrency": 9}, actor="test")
+    assert (change.status, set(change.errors)) == ("invalid", {"concurrency"})
+    change = store.apply(conn, {"score_review_min": 85}, actor="test")
+    assert (change.status, set(change.errors)) == ("invalid", {"score_review_min"})
+    change = store.apply(conn, {"port": 1}, actor="test")
+    assert change.errors == {"port": "unknown setting"}
+
+    assert saved_rows(conn) == {}
+    assert store.current() == base
+    assert conn.execute("SELECT COUNT(*) FROM event").fetchone()[0] == 0
+    conn.close()
+
+
+def test_an_env_rule_off_is_remembered(tmp_path: Path) -> None:
+    conn = open_db(make_settings(tmp_path))
+    off = make_settings(tmp_path, VIBARR_REQUIRE_TRACK_MATCH="false")
+
+    assert SettingsStore(off, conn).current().require_track_match is False
+
+    later = SettingsStore(make_settings(tmp_path), conn)
+    assert later.current().require_track_match is False
     conn.close()
