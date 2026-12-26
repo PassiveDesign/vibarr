@@ -37,6 +37,7 @@ def test_parses_artists_from_fixture() -> None:
         "Artist Four",
     ]
     first = artists[0]
+    assert first.total_track_count == 3
     assert first.id == 1
     assert first.mbid == "00000000-0000-0000-0000-000000000001"
     assert first.monitored is True

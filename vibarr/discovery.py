@@ -1029,6 +1029,68 @@ def _evaluate(
     return _Evaluated(match, result, classification, policy, rule_rejected, outcome)
 
 
+def _signal(raw: object, rule: str, key: str) -> object:
+    """One value from a stored ``signals_json``, or ``None``."""
+    try:
+        decoded = json.loads(str(raw))
+    except ValueError:
+        return None
+    section = decoded.get(rule) if isinstance(decoded, dict) else None
+    return section.get(key) if isinstance(section, dict) else None
+
+
+def reevaluate_candidate(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    artist_id: int,
+    video_id: str,
+    *,
+    prober: TitleProber | None = None,
+) -> str | None:
+    """Match, score, screen and store one known candidate again; its new decision, or ``None``."""
+    artist = conn.execute(
+        "SELECT name, content_types FROM artist WHERE id = ?", (artist_id,)
+    ).fetchone()
+    row = conn.execute(
+        "SELECT * FROM candidate WHERE artist_id = ? AND video_id = ?", (artist_id, video_id)
+    ).fetchone()
+    if artist is None or row is None:
+        return None
+    role = cast("ChannelRole | None", row["channel_role"])
+    source = cast("CandidateSource", str(row["source"]))
+    approved = {item.channel_id: item.approved for item in _channels(conn, artist_id)}
+    candidate = RawCandidate(
+        video_id=video_id,
+        title=str(row["title"]),
+        source=source,
+        channel_id=row["channel_id"],
+        channel_role=role,
+        channel_approved=approved.get(str(row["channel_id"]), role != "inferred"),
+        duration_s=as_int(row["duration_s"]),
+        published_year=as_int(_signal(row["signals_json"], "release_year", "published_year")),
+        views=as_int(row["views"]),
+        album=row["album"],
+        year=as_int(row["year"]),
+        thumb_url=row["thumb_url"],
+        imvdb_match=source == "imvdb"
+        or _signal(row["signals_json"], "source_match", "via") == "imvdb",
+    )
+    views = conn.execute("SELECT views FROM candidate WHERE artist_id = ?", (artist_id,)).fetchall()
+    evaluated = _evaluate(
+        settings,
+        conn,
+        artist_id=artist_id,
+        artist_name=str(artist["name"]),
+        artist_content_types=artist["content_types"],
+        candidate=candidate,
+        tracks=_track_candidates(conn, artist_id),
+        weights=ScoreWeights.from_settings(settings),
+        median=scoring.artist_median_views(as_int(item["views"]) for item in views),
+        prober=prober,
+    )
+    return evaluated.policy.decision
+
+
 def discover_artist(
     settings: Settings,
     conn: sqlite3.Connection,

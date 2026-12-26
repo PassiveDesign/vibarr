@@ -58,6 +58,7 @@ class LidarrArtist:
     overview: str | None
     links: tuple[LidarrLink, ...]
     track_file_count: int
+    total_track_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +213,7 @@ def _parse_artist(item: object) -> LidarrArtist:
         overview=as_str(data.get("overview")) or None,
         links=tuple(links),
         track_file_count=as_int(stats.get("trackFileCount")) or 0,
+        total_track_count=as_int(stats.get("totalTrackCount")),
     )
 
 

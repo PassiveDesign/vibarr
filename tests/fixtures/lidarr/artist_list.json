@@ -9,6 +9,7 @@
     "statistics": {
       "albumCount": 1,
       "trackCount": 3,
+      "totalTrackCount": 3,
       "trackFileCount": 2
     },
     "links": [
@@ -32,6 +33,7 @@
     "statistics": {
       "albumCount": 1,
       "trackCount": 1,
+      "totalTrackCount": 1,
       "trackFileCount": 1
     },
     "links": [
@@ -51,6 +53,7 @@
     "statistics": {
       "albumCount": 0,
       "trackCount": 0,
+      "totalTrackCount": 0,
       "trackFileCount": 0
     },
     "links": []
@@ -65,6 +68,7 @@
     "statistics": {
       "albumCount": 1,
       "trackCount": 1,
+      "totalTrackCount": 1,
       "trackFileCount": 1
     },
     "links": []

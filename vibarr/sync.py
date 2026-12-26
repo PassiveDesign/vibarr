@@ -31,13 +31,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from vibarr import track_rule
 from vibarr.adapters.base import AdapterError
 from vibarr.adapters.lidarr import (
     LidarrAdapter,
     LidarrAlbum,
+    LidarrArtist,
     LidarrLink,
     LidarrTrack,
 )
+from vibarr.adapters.oembed import TitleProber
 from vibarr.adapters.plex import PlexAdapter, section_key_or_raise
 from vibarr.config import Settings
 from vibarr.matching import norm
@@ -60,6 +63,9 @@ class SyncReport:
     tracks_skipped_fileless: int = 0
     tracks_skipped_no_path: int = 0
     path_parity_failures: int = 0
+    videos_rejected: int = 0
+    videos_restored: int = 0
+    videos_deleted: int = 0
 
     def merge(self, other: SyncReport) -> SyncReport:
         """Sum two reports field-wise (Lidarr + Plex sources)."""
@@ -76,6 +82,9 @@ class SyncReport:
             tracks_skipped_fileless=self.tracks_skipped_fileless + other.tracks_skipped_fileless,
             tracks_skipped_no_path=self.tracks_skipped_no_path + other.tracks_skipped_no_path,
             path_parity_failures=self.path_parity_failures + other.path_parity_failures,
+            videos_rejected=self.videos_rejected + other.videos_rejected,
+            videos_restored=self.videos_restored + other.videos_restored,
+            videos_deleted=self.videos_deleted + other.videos_deleted,
         )
 
     def as_dict(self) -> dict[str, int]:
@@ -91,6 +100,9 @@ class SyncReport:
             "tracks_skipped_fileless": self.tracks_skipped_fileless,
             "tracks_skipped_no_path": self.tracks_skipped_no_path,
             "path_parity_failures": self.path_parity_failures,
+            "videos_rejected": self.videos_rejected,
+            "videos_restored": self.videos_restored,
+            "videos_deleted": self.videos_deleted,
         }
 
 
@@ -118,12 +130,44 @@ def build_plex(settings: Settings) -> PlexAdapter | None:
     return PlexAdapter(settings.plex_url, settings.plex_token, HttpJsonTransport(timeout_s=30.0))
 
 
+def rule_prober(settings: Settings) -> TitleProber | None:
+    """The title prober a restored video needs, as in discovery; ``None`` when not used."""
+    from vibarr.adapters import oembed
+
+    if not settings.require_track_match or not settings.probe_titles:
+        return None
+    return oembed.build_prober(settings)
+
+
+def _catalogue_gap(artist: LidarrArtist | None, tracks: tuple[LidarrTrack, ...]) -> str | None:
+    """Why this fetch must not lead to a rejection or deletion, or ``None`` when it is complete."""
+    if artist is None:
+        return "artist_not_in_lidarr"
+    if not tracks:
+        return "zero_tracks"
+    if any(track.path is None and (track.track_file_id or 0) > 0 for track in tracks):
+        return "track_files_incomplete"
+    if artist.total_track_count is None:
+        return "track_count_unknown"
+    if len(tracks) < artist.total_track_count:
+        return "track_list_short"
+    return None
+
+
+def _log_rule_skipped(artist_id: int, reason: str) -> None:
+    logger.warning(
+        "track rule rejects and deletes nothing for this artist",
+        extra={"event": "track_rule_skipped", "artist_id": artist_id, "reason": reason},
+    )
+
+
 def sync_all(
     settings: Settings,
     conn: sqlite3.Connection,
     *,
     lidarr: LidarrAdapter | None = None,
     plex: PlexAdapter | None = None,
+    prober: TitleProber | None = None,
 ) -> SyncReport:
     """Import from every configured source and merge the counters."""
     report = SyncReport()
@@ -131,7 +175,7 @@ def sync_all(
         adapter = lidarr if lidarr is not None else build_lidarr(settings)
         if adapter is None:
             raise AdapterError("lidarr_unconfigured", "VIBARR_LIDARR_URL / _API_KEY missing")
-        report = report.merge(sync_from_lidarr(settings, conn, adapter))
+        report = report.merge(sync_from_lidarr(settings, conn, adapter, prober=prober))
     if settings.artist_source in {"plex", "both"}:
         plex_adapter = plex if plex is not None else build_plex(settings)
         if plex_adapter is None:
@@ -141,10 +185,17 @@ def sync_all(
 
 
 def sync_from_lidarr(
-    settings: Settings, conn: sqlite3.Connection, adapter: LidarrAdapter
+    settings: Settings,
+    conn: sqlite3.Connection,
+    adapter: LidarrAdapter,
+    *,
+    prober: TitleProber | None = None,
 ) -> SyncReport:
     """Import every Lidarr artist and every track it lists, with or without a file."""
     artists = adapter.artists()
+    #: Artists whose tracks were imported; ``trusted`` is the subset with a complete list.
+    synced: set[int] = set()
+    trusted: set[int] = set()
     counts = {
         "seen": 0,
         "inserted": 0,
@@ -180,12 +231,22 @@ def sync_from_lidarr(
         tracks = adapter.tracks(artist.id)
         albums = adapter.albums(artist.id)
         track_counts = import_tracks(settings, conn, artist_id, tracks, albums)
+        synced.add(artist_id)
+        gap = _catalogue_gap(artist, tracks)
+        if gap is None:
+            trusted.add(artist_id)
+        elif settings.require_track_match:
+            _log_rule_skipped(artist_id, gap)
         counts["tracks_inserted"] += track_counts["inserted"]
         counts["tracks_updated"] += track_counts["updated"]
         counts["fileless"] += track_counts["fileless"]
         counts["skipped_no_path"] += track_counts["skipped_no_path"]
         counts["parity"] += track_counts["parity"]
 
+    # Only after every artist was fetched: an error above changes no video.
+    rule = track_rule.apply_after_sync(
+        settings, conn, frozenset(synced), frozenset(trusted), prober=prober
+    )
     report = SyncReport(
         artists_seen=counts["seen"],
         artists_inserted=counts["inserted"],
@@ -196,6 +257,9 @@ def sync_from_lidarr(
         tracks_fileless=counts["fileless"],
         tracks_skipped_no_path=counts["skipped_no_path"],
         path_parity_failures=counts["parity"],
+        videos_rejected=rule.rejected,
+        videos_restored=rule.restored,
+        videos_deleted=rule.deleted,
     )
     logger.info("lidarr import finished", extra={"event": "lidarr_import", **report.as_dict()})
     return report
@@ -498,6 +562,8 @@ def sync_artist_tracks(
     conn: sqlite3.Connection,
     artist_id: int,
     adapter: LidarrAdapter,
+    *,
+    prober: TitleProber | None = None,
 ) -> dict[str, int]:
     """Refresh one artist's tracks from Lidarr (API ``POST /api/artists/{id}/sync``)."""
     row = conn.execute("SELECT lidarr_artist_id FROM artist WHERE id = ?", (artist_id,)).fetchone()
@@ -506,9 +572,25 @@ def sync_artist_tracks(
     lidarr_artist_id = row["lidarr_artist_id"]
     if lidarr_artist_id is None:
         raise AdapterError("artist_not_in_lidarr", f"artist {artist_id}")
+    remote: LidarrArtist | None = None
+    if settings.require_track_match:
+        remote = next((a for a in adapter.artists() if a.id == int(lidarr_artist_id)), None)
     tracks = adapter.tracks(int(lidarr_artist_id))
     albums = adapter.albums(int(lidarr_artist_id))
     counts = import_tracks(settings, conn, artist_id, tracks, albums)
+    synced = frozenset({artist_id})
+    trusted = synced
+    if settings.require_track_match:
+        gap = _catalogue_gap(remote, tracks)
+        if gap is not None:
+            trusted = frozenset()
+            _log_rule_skipped(artist_id, gap)
+    rule = track_rule.apply_after_sync(settings, conn, synced, trusted, prober=prober)
+    counts.update(
+        videos_rejected=rule.rejected,
+        videos_restored=rule.restored,
+        videos_deleted=rule.deleted,
+    )
     logger.info(
         "artist tracks refreshed",
         extra={"event": "artist_tracks_synced", "artist_id": artist_id, **counts},

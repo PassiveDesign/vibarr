@@ -149,7 +149,9 @@ def _sync_artists(settings: Settings) -> int:
         plex = sync.build_plex(settings)
         if lidarr is None and plex is None:
             raise RuntimeError("no artist source configured (VIBARR_LIDARR_* / VIBARR_PLEX_*)")
-        report = sync.sync_all(settings, conn, lidarr=lidarr, plex=plex)
+        report = sync.sync_all(
+            settings, conn, lidarr=lidarr, plex=plex, prober=sync.rule_prober(settings)
+        )
         return report.as_dict()
 
     return run_cli_job(settings, "sync_artists", body)

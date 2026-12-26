@@ -13,14 +13,18 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
-from vibarr import db, matching, storage
+from vibarr import db, library, matching, storage
 from vibarr.config import Settings
+
+if TYPE_CHECKING:
+    from vibarr.adapters.oembed import TitleProber
 
 logger = logging.getLogger("vibarr.track_rule")
 
@@ -174,3 +178,123 @@ def refuse_download(settings: Settings, conn: sqlite3.Connection, video_id: str)
     if Evaluator(settings, conn).evaluate(video_id).verdict == "match":
         return False
     return _reject(conn, video_id, (*_WAITING, "downloading"))
+
+
+@dataclass(frozen=True, slots=True)
+class RuleReport:
+    """What one pass changed."""
+
+    rejected: int = 0
+    restored: int = 0
+    deleted: int = 0
+
+
+def apply_after_sync(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    synced: frozenset[int],
+    trusted: frozenset[int],
+    *,
+    prober: TitleProber | None = None,
+) -> RuleReport:
+    """Restore for every ``synced`` artist; reject and delete only for ``trusted`` ones.
+
+    ``synced`` artists had their tracks imported in this run.  ``trusted`` is the subset whose
+    Lidarr track list is known to be complete.
+    """
+    if not settings.require_track_match or not synced:
+        return RuleReport()
+    evaluator = Evaluator(settings, conn)
+    counts: Counter[str] = Counter()
+    for video_id in _videos_to_check(conn, synced, trusted):
+        try:
+            counts[_apply_one(settings, conn, evaluator, trusted, video_id, prober)] += 1
+        except (OSError, sqlite3.Error):
+            logger.exception(
+                "track rule failed for a video",
+                extra={"event": "track_rule_failed", "video_id": video_id},
+            )
+    report = RuleReport(counts["rejected"], counts["restored"], counts["deleted"])
+    logger.info(
+        "track rule applied",
+        extra={
+            "event": "track_rule_applied",
+            "artists": len(synced),
+            "trusted_artists": len(trusted),
+            "rejected": report.rejected,
+            "restored": report.restored,
+            "deleted": report.deleted,
+        },
+    )
+    return report
+
+
+def _videos_to_check(
+    conn: sqlite3.Connection, synced: frozenset[int], trusted: frozenset[int]
+) -> list[str]:
+    """Rule-rejected videos of every synced artist, plus the open and placed ones of trusted."""
+    found: set[str] = set()
+    for artist_id in synced:
+        rows = conn.execute(
+            "SELECT v.video_id FROM video v WHERE ((v.status = 'rejected' AND v.error_class = ?) "
+            "OR (? AND v.status IN ('discovered', 'queued', 'failed', 'downloaded', 'unlinked'))) "
+            "AND v.video_id IN (SELECT video_id FROM video WHERE artist_id = ? "
+            "UNION SELECT video_id FROM candidate WHERE artist_id = ?)",
+            (REASON, artist_id in trusted, artist_id, artist_id),
+        ).fetchall()
+        found.update(str(row["video_id"]) for row in rows)
+    return sorted(found)
+
+
+def _apply_one(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    evaluator: Evaluator,
+    trusted: frozenset[int],
+    video_id: str,
+    prober: TitleProber | None,
+) -> str:
+    """Apply the rule to one video: ``kept``, ``rejected``, ``restored`` or ``deleted``."""
+    row = conn.execute(
+        "SELECT v.video_id, v.artist_id, v.title, v.status, v.path, a.name AS artist_name "
+        "FROM video v JOIN artist a ON a.id = v.artist_id WHERE v.video_id = ?",
+        (video_id,),
+    ).fetchone()
+    if row is None or human_decided(conn, video_id):
+        return "kept"
+    evaluation = evaluator.evaluate(video_id)
+    if str(row["status"]) == "rejected":
+        # Deletes nothing, so it does not need a complete track list.
+        return _restore(settings, conn, evaluation, video_id, prober)
+    if evaluation.verdict == "match":
+        return "kept"
+    # Every artist this video was found for must have a complete list in this run.
+    if not evaluation.lidarr_artists | {int(row["artist_id"])} <= trusted:
+        return "kept"
+    if library.is_obtained({"status": row["status"], "path": row["path"]}):
+        return "kept"  # Step 7 replaces this line
+    return "rejected" if _reject(conn, video_id, _WAITING) else "kept"
+
+
+def _restore(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    evaluation: Evaluation,
+    video_id: str,
+    prober: TitleProber | None,
+) -> str:
+    """Send a rule-rejected video that now matches through scoring and screening again."""
+    from vibarr import discovery
+
+    if evaluation.artist_id is None:
+        return "kept"
+    decision = discovery.reevaluate_candidate(
+        settings, conn, evaluation.artist_id, video_id, prober=prober
+    )
+    if decision is None:  # no candidate row to score from: let a human decide
+        conn.execute(
+            "UPDATE video SET status = 'discovered', decision = NULL, error_class = NULL, "
+            "error_message = NULL, updated_at = ? WHERE video_id = ?",
+            (_now(), video_id),
+        )
+    return "kept" if decision == "rejected" else "restored"

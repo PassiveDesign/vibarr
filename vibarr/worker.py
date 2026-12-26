@@ -166,7 +166,7 @@ def run_sync_artists(
     """Refresh artists/tracks, then seed channels for anyone still unresolved."""
     del payload
     lidarr = sync.build_lidarr(settings) if settings.artist_source in {"lidarr", "both"} else None
-    report = sync.sync_all(settings, conn, lidarr=lidarr)
+    report = sync.sync_all(settings, conn, lidarr=lidarr, prober=sync.rule_prober(settings))
     links = sync.lidarr_link_index(lidarr) if lidarr is not None else {}
     resolution = channels.resolve_all(
         settings,
@@ -191,7 +191,9 @@ def run_sync_tracks(
     lidarr = sync.build_lidarr(settings)
     if lidarr is None:
         raise RuntimeError("VIBARR_LIDARR_URL / _API_KEY are not configured")
-    sync.sync_artist_tracks(settings, conn, raw_artist_id, lidarr)
+    sync.sync_artist_tracks(
+        settings, conn, raw_artist_id, lidarr, prober=sync.rule_prober(settings)
+    )
 
 
 def run_resolve_channels(
