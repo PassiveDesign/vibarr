@@ -23,6 +23,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 
 #: ``(...)`` / ``[...]`` groups that carry edition noise, not title identity.
 _NOISE_GROUP = re.compile(
@@ -51,6 +52,7 @@ DEFAULT_TOLERANCE_S = 25
 MIN_CONFIDENCE = 0.6
 
 
+@lru_cache(maxsize=16384)
 def norm(value: str) -> str:
     """NFKD → strip combining marks → casefold → drop noise groups → punctuation → space.
 

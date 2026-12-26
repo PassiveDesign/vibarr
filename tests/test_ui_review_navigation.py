@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from vibarr import db
+from vibarr.api import routes_videos
 from vibarr.api.app import create_app
 from vibarr.config import Settings, load_settings
 from vibarr.ui import routes as ui_routes
@@ -213,3 +214,100 @@ def test_review_accepts_an_empty_artist_and_refuses_a_bad_one(client: TestClient
     assert everything.status_code == 200
     assert sorted(_shown(everything.text)) == [V1, V2, V3, V4, V5]
     assert client.get("/ui/review", params={"artist_id": "abc"}).status_code == 422
+
+
+# --- approve all: the service ---------------------------------------------------------------
+
+
+def _ids(rows: tuple[sqlite3.Row, ...]) -> list[str]:
+    return sorted(str(row["video_id"]) for row in rows)
+
+
+def _reasons(skipped: tuple[routes_videos.SkippedVideo, ...]) -> dict[str, str]:
+    return {item.video_id: item.reason for item in skipped}
+
+
+def _dump(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
+    return {
+        table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+        for table in ("video", "candidate", "event", "job")
+    }
+
+
+def test_bulk_plan_splits_ready_and_skipped_and_writes_nothing(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    before = _dump(conn)
+    plan = routes_videos.plan_bulk_approval(client.app.state.settings, conn)
+    assert _ids(plan.ready) == [V1, V2, V5]
+    assert _reasons(plan.skipped) == {V3: "no_track_match", V4: "track_match_unknown"}
+    assert plan.matched == 5
+    assert _dump(conn) == before
+
+
+def _outcome(conn: sqlite3.Connection, video_id: str) -> tuple[object, ...]:
+    video = conn.execute(
+        "SELECT status, decision FROM video WHERE video_id = ?", (video_id,)
+    ).fetchone()
+    candidate = conn.execute(
+        "SELECT status, decided_by FROM candidate WHERE video_id = ?", (video_id,)
+    ).fetchone()
+    event = conn.execute(
+        "SELECT kind, artist_id, payload_json FROM event WHERE video_id = ?", (video_id,)
+    ).fetchone()
+    return (*video, *candidate, *event)
+
+
+def test_bulk_approval_equals_single_approve(tmp_path: Path) -> None:
+    outcomes = []
+    for bulk in (False, True):
+        settings = make_settings(tmp_path / str(bulk))
+        db.migrate(settings.db_path)
+        connection = db.connect(settings.db_path)
+        seed(connection)
+        if bulk:
+            plan = routes_videos.plan_bulk_approval(settings, connection)
+            result = routes_videos.approve_pending(settings, connection, token=plan.token)
+            assert result is not None
+            assert result.approved == 3
+        else:
+            routes_videos.approve_video(connection, V1)
+        outcomes.append(_outcome(connection, V1))
+        connection.close()
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[0][:4] == ("discovered", "approved", "approved", "user")
+
+
+def test_bulk_approval_with_the_rule_off_or_a_relink_skips_nothing(
+    client: TestClient, conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    rule_off = make_settings(tmp_path, VIBARR_REQUIRE_TRACK_MATCH="false")
+    plan = routes_videos.plan_bulk_approval(rule_off, conn)
+    assert len(plan.ready) == 5
+    assert plan.skipped == ()
+    settings = client.app.state.settings
+    routes_videos.relink_video(conn, V3, 101, settings=settings)
+    assert V3 in _ids(routes_videos.plan_bulk_approval(settings, conn).ready)
+
+
+def test_a_changed_set_approves_nothing(client: TestClient, conn: sqlite3.Connection) -> None:
+    settings = client.app.state.settings
+    plan = routes_videos.plan_bulk_approval(settings, conn)
+    routes_videos.reject_video(conn, V1)
+    assert routes_videos.approve_pending(settings, conn, token=plan.token) is None
+    count = conn.execute("SELECT COUNT(*) FROM video WHERE decision = 'approved'").fetchone()
+    assert count[0] == 0
+
+
+def test_a_video_decided_during_the_run_is_skipped_not_overwritten(
+    client: TestClient, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = client.app.state.settings
+    stale = routes_videos.plan_bulk_approval(settings, conn)
+    routes_videos.reject_video(conn, V1)
+    monkeypatch.setattr(routes_videos, "plan_bulk_approval", lambda *args, **kwargs: stale)
+    result = routes_videos.approve_pending(settings, conn, token=stale.token)
+    assert result is not None
+    assert result.approved == 2
+    assert _reasons(result.skipped)[V1] == "not_pending"
+    assert _decision(conn, V1) == "rejected"

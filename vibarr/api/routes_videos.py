@@ -10,12 +10,18 @@ it validates that the track belongs to the *same* artist, sets the link, recompu
 ``match_confidence`` and writes a ``video_relinked`` event with old/new ids and the actor.  It
 never touches a file — moving an already-placed unlinked file is the M3 placement engine's
 job under the atomic rule (plan §M2.4 / ASSUMPTIONS #27).
+
+Bulk approval (:func:`plan_bulk_approval`, :func:`approve_pending`) approves every pending video
+of a review filter as single Approve does, but leaves those the track-match rule would refuse.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import sqlite3
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
@@ -30,6 +36,7 @@ from vibarr.config import Settings
 from vibarr.discovery import record_event
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
+logger = logging.getLogger("vibarr.api.videos")
 
 _VIDEO_SELECT = (
     "SELECT v.*, a.name AS artist_name, t.title AS track_title, "
@@ -197,6 +204,141 @@ def reject_video(
 ) -> dict[str, object]:
     """Reject one video (also used by the review-queue UI)."""
     return _decide(conn, video_row(conn, video_id), decision="rejected", actor=actor)
+
+
+NOT_PENDING = "not_pending"
+SKIP_MESSAGES: dict[str, str] = {
+    track_rule.REASON: track_rule.MESSAGE,
+    track_rule.UNKNOWN_REASON: track_rule.UNKNOWN_MESSAGE,
+    NOT_PENDING: "it left the review queue before it could be approved",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedVideo:
+    """One video a bulk approval leaves in place, and why."""
+
+    video_id: str
+    title: str
+    artist_id: int
+    artist: str
+    reason: str
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "video_id": self.video_id,
+            "title": self.title,
+            "artist_id": self.artist_id,
+            "artist": self.artist,
+            "reason": self.reason,
+            "message": SKIP_MESSAGES[self.reason],
+        }
+
+
+def _skipped(row: sqlite3.Row, reason: str) -> SkippedVideo:
+    return SkippedVideo(
+        video_id=str(row["video_id"]),
+        title=str(row["title"]),
+        artist_id=int(row["artist_id"]),
+        artist=str(row["artist_name"]),
+        reason=reason,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BulkApprovalPlan:
+    """What "Approve all" would do now: the dry run behind the confirmation."""
+
+    ready: tuple[sqlite3.Row, ...]
+    skipped: tuple[SkippedVideo, ...]
+
+    @property
+    def matched(self) -> int:
+        return len(self.ready) + len(self.skipped)
+
+    @property
+    def token(self) -> str:
+        """Identifies exactly the videos that would be approved."""
+        ids = sorted(str(row["video_id"]) for row in self.ready)
+        return hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class BulkApprovalResult:
+    """What one "Approve all" did."""
+
+    approved: int
+    skipped: tuple[SkippedVideo, ...]
+
+
+def plan_bulk_approval(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    class_filter: str | None = None,
+    artist_id: int | None = None,
+) -> BulkApprovalPlan:
+    """Every pending video of the filter, split into ready and skipped.  Writes nothing."""
+    _, rows = select_pending(conn, class_filter=class_filter, artist_id=artist_id, limit=-1)
+    # Grouped by artist: the report reads better and each artist's titles stay cached.
+    rows.sort(key=lambda row: int(row["artist_id"]))
+    evaluator = track_rule.Evaluator(settings, conn)
+    ready: list[sqlite3.Row] = []
+    skipped: list[SkippedVideo] = []
+    for row in rows:
+        reason = track_rule.bulk_skip_reason(settings, conn, evaluator, str(row["video_id"]))
+        if reason is None:
+            ready.append(row)
+        else:
+            skipped.append(_skipped(row, reason))
+    return BulkApprovalPlan(tuple(ready), tuple(skipped))
+
+
+def approve_pending(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    *,
+    token: str,
+    class_filter: str | None = None,
+    artist_id: int | None = None,
+    actor: str = "user",
+) -> BulkApprovalResult | None:
+    """Approve the confirmed videos exactly as single Approve does.
+
+    ``token`` comes from the plan the user confirmed.  ``None`` means the set has changed since:
+    nothing was approved and the caller must ask again.
+    """
+    plan = plan_bulk_approval(settings, conn, class_filter=class_filter, artist_id=artist_id)
+    if token != plan.token:
+        return None
+    approved = 0
+    skipped = list(plan.skipped)
+    for row in plan.ready:
+        with db.transaction(conn):
+            # Read under the write lock: another tab may have rejected or ignored it.
+            current = conn.execute(
+                f"{_VIDEO_SELECT} WHERE v.video_id = ? AND v.status = 'discovered' "
+                "AND v.decision IS NULL",
+                (str(row["video_id"]),),
+            ).fetchone()
+            if current is not None:
+                _apply_decision(conn, current, decision="approved", actor=actor)
+        if current is None:
+            skipped.append(_skipped(row, NOT_PENDING))
+        else:
+            approved += 1
+    logger.info(
+        "bulk approval finished",
+        extra={
+            "event": "bulk_approved",
+            "actor": actor,
+            "approved": approved,
+            "skipped": len(skipped),
+            "artist_id": artist_id,
+            "content_class": class_filter,
+        },
+    )
+    return BulkApprovalResult(approved, tuple(skipped))
 
 
 def relink_video(

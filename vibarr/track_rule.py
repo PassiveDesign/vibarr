@@ -31,6 +31,9 @@ logger = logging.getLogger("vibarr.track_rule")
 
 REASON: Final[str] = "no_track_match"
 MESSAGE: Final[str] = "no track Lidarr lists for this artist matches the title and duration"
+#: Bulk approval only: the title matches, but a duration is missing.
+UNKNOWN_REASON: Final[str] = "track_match_unknown"
+UNKNOWN_MESSAGE: Final[str] = "the title matches a track, but a duration is missing"
 
 Verdict = Literal["match", "unknown", "none"]
 
@@ -139,6 +142,22 @@ class Evaluator:
             ):
                 verdict = "unknown"
         return Evaluation(verdict, None, lidarr_artists)
+
+
+def bulk_skip_reason(
+    settings: Settings, conn: sqlite3.Connection, evaluator: Evaluator, video_id: str
+) -> str | None:
+    """Why a bulk approval must leave this video for a human, or ``None``.
+
+    A single Approve is a decision about one video and overrides the rule.  A bulk approval is
+    not, so it approves only what the rule would let through at the download claim.
+    """
+    if not settings.require_track_match or human_decided(conn, video_id):
+        return None
+    verdict = evaluator.evaluate(video_id).verdict
+    if verdict == "match":
+        return None
+    return UNKNOWN_REASON if verdict == "unknown" else REASON
 
 
 def _reject_candidates(conn: sqlite3.Connection, video_id: str, now: str) -> None:
