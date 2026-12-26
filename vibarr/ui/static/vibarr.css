@@ -201,3 +201,7 @@ main a { color: var(--accent); }
 .settings-form label { font-size: 0.85rem; color: var(--text); }
 .settings-form input[type="text"] { width: 100%; min-width: 14rem; }
 .field-error { color: var(--warn); font-size: 0.8rem; }
+
+/* VIBARR-19: review filters and selection */
+[hidden] { display: none !important; }
+#filter-hint { flex: 1 0 100%; }

@@ -8,9 +8,9 @@
   and unapproved-channel rows always land here, whatever they score.
 </p>
 
-<form method="get" action="/ui/review" class="class-filter"><label>content class <select name="class"><option value="">all classes</option>{% for name in classes %}<option value="{{ name }}" {% if name == content_class %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label> <label>artist <select name="artist_id"><option value="">all artists</option>{% for a in artists %}<option value="{{ a.id }}" {% if a.id == artist_id %}selected{% endif %}>{{ a.name }} ({{ a.pending }})</option>{% endfor %}</select></label><button type="submit">Filter</button>{% if content_class or artist_id %}<a href="/ui/review">Clear</a>{% endif %}</form>
+<form method="get" action="/ui/review" class="class-filter" id="review-filter"><span id="filter-hint" class="muted" hidden>The list updates when you change a filter.</span><label>content class <select name="class"><option value="">all classes</option>{% for name in classes %}<option value="{{ name }}" {% if name == content_class %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label> <label>artist <select name="artist_id"><option value="">all artists</option>{% for a in artists %}<option value="{{ a.id }}" {% if a.id == artist_id %}selected{% endif %}>{{ a.name }} ({{ a.pending }})</option>{% endfor %}</select></label><button type="submit">Filter</button>{% if content_class or artist_id %}<a href="/ui/review">Clear</a>{% endif %}</form>
 {% if total > 0 %}
-<p><a class="button" href="{{ approve_all_url }}">Approve all {{ total }}…</a></p>
+<p><a class="button" href="{{ approve_all_url }}">Approve all {{ total }}{% if filtered %} filtered{% endif %}…</a></p>
 {% endif %}
 
 {% if videos %}
@@ -116,4 +116,13 @@
 {% else %}
 <p class="muted">Nothing pending. Run <code>python -m vibarr.cli discover</code> to sweep the artists.</p>
 {% endif %}
+<script>
+  (() => {
+    const filter = document.getElementById("review-filter");
+    document.getElementById("filter-hint").hidden = false;
+    filter.addEventListener("change", () => filter.requestSubmit());
+    // Back can restore a filter that is not the one this list was made for.
+    window.addEventListener("pageshow", () => filter.reset());
+  })();
+</script>
 {% endblock %}

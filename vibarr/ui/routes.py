@@ -447,6 +447,7 @@ def review_page(
             "artist_id": artist,
             "auto_accept": get_settings(request).score_auto_accept,
             "approve_all_url": _ui_url("/ui/review/approve-all", filters),
+            "filtered": bool(_set_params(filters)),
             "pager": _pager("/ui/review", filters, number, last),
             "keep": _set_params({**filters, "page": number}),
         },
