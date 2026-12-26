@@ -52,7 +52,9 @@ from mcp.client.streamable_http import streamable_http_client
 
 async def main() -> None:
     async with httpx2.AsyncClient(headers={"X-Api-Key": os.environ["VIBARR_API_KEY"]}) as http:
-        async with Client(streamable_http_client("http://your-host:8484/mcp", http_client=http)) as client:
+        async with Client(
+            streamable_http_client("http://your-host:8484/mcp", http_client=http)
+        ) as client:
             print([tool.name for tool in (await client.list_tools()).tools])
 
 
