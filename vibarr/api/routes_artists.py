@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Mapping
 from typing import cast
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from vibarr import channels, download, worker
@@ -123,6 +123,62 @@ def artist_summaries(conn: sqlite3.Connection) -> list[dict[str, object]]:
     return summaries
 
 
+def find_artists(
+    conn: sqlite3.Connection,
+    *,
+    q: str | None = None,
+    enabled: bool | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[int, list[dict[str, object]]]:
+    """Artists by name part and state, plus the total before paging."""
+    needle = q.strip().casefold() if q else ""
+    found = [
+        artist
+        for artist in artist_summaries(conn)
+        if needle in str(artist["name"]).casefold()
+        and (enabled is None or artist["enabled"] is enabled)
+    ]
+    end = None if limit is None else offset + limit
+    return len(found), found[offset:end]
+
+
+def artist_tracks(
+    conn: sqlite3.Connection,
+    artist_id: int,
+    *,
+    q: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, object]:
+    """One artist's tracks with the ``track_ref_id`` that relink needs."""
+    _artist_row(conn, artist_id)
+    needle = q.strip().casefold() if q else ""
+    found = [
+        row
+        for row in conn.execute(
+            "SELECT id, title, album_title, album_year, duration_ms, has_file FROM track_ref "
+            "WHERE artist_id = ? ORDER BY album_title, absolute_track_number, title, id",
+            (artist_id,),
+        ).fetchall()
+        if needle in str(row["title"]).casefold()
+    ]
+    tracks = [
+        {
+            "track_ref_id": int(row["id"]),
+            "title": str(row["title"]),
+            "album": str(row["album_title"]) if row["album_title"] is not None else None,
+            "year": int(row["album_year"]) if row["album_year"] is not None else None,
+            "duration_s": (
+                int(row["duration_ms"]) / 1000 if row["duration_ms"] is not None else None
+            ),
+            "has_file": bool(row["has_file"]),
+        }
+        for row in found[offset : offset + limit]
+    ]
+    return {"artist_id": artist_id, "total": len(found), "tracks": tracks}
+
+
 def _artist_row(conn: sqlite3.Connection, artist_id: int) -> sqlite3.Row:
     row = conn.execute("SELECT id, name FROM artist WHERE id = ?", (artist_id,)).fetchone()
     if row is None:
@@ -158,9 +214,28 @@ def _resolve_request_channel(request: Request, body: ChannelRequest) -> str:
 
 
 @router.get("/artists")
-def list_artists(request: Request) -> list[dict[str, object]]:
-    """Every connected artist, with counts and channels."""
-    return artist_summaries(get_db(request))
+def list_artists(
+    request: Request,
+    q: str | None = None,
+    enabled: bool | None = None,
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, object]]:
+    """Every connected artist, with counts and channels; optionally filtered and paged."""
+    _, artists = find_artists(get_db(request), q=q, enabled=enabled, limit=limit, offset=offset)
+    return artists
+
+
+@router.get("/artists/{artist_id}/tracks")
+def list_artist_tracks(
+    request: Request,
+    artist_id: int,
+    q: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    """One artist's tracks: the source of relink's ``track_ref_id``."""
+    return artist_tracks(get_db(request), artist_id, q=q, limit=limit, offset=offset)
 
 
 @router.get("/artists/{artist_id}/channels")

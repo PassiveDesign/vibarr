@@ -28,7 +28,7 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from vibarr import db, library, matching, track_rule, worker
+from vibarr import content, db, library, matching, track_rule, worker
 from vibarr import download as download_engine
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.api.routes_artists import VIDEO_STATUSES
@@ -653,16 +653,21 @@ def unignore_video(
     return video_payload(video_row(conn, video_id))
 
 
-@router.get("/videos")
-def list_videos(
-    request: Request,
-    status_filter: str | None = Query(default=None, alias="status"),
+def find_videos(
+    conn: sqlite3.Connection,
+    *,
+    status_filter: str | None = None,
     artist_id: int | None = None,
     decision: str | None = None,
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-) -> dict[str, object]:
-    """Videos with score, signals, thumbnail, track match and candidate provenance."""
+    pending: bool = False,
+    content_class: str | None = None,
+    error_class: str | None = None,
+    album: str | None = None,
+    track_ref_id: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[int, list[sqlite3.Row]]:
+    """The filters of ``GET /api/videos`` and the MCP tool.  Unknown values are refused."""
     if status_filter is not None and status_filter not in VIDEO_STATUSES:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -673,11 +678,58 @@ def list_videos(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"unknown decision {decision!r}",
         )
-    total, rows = select_videos(
+    if content_class is not None and content_class not in content.CLASSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"unknown content class {content_class!r}",
+        )
+    if pending and (decision is not None or status_filter not in {None, "discovered"}):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="pending cannot be combined with that status or decision",
+        )
+    return select_videos(
+        conn,
+        # The review queue, exactly as :func:`select_pending` reads it.
+        status_filter="discovered" if pending else status_filter,
+        pending_only=pending,
+        official_first=pending,
+        artist_id=artist_id,
+        decision=decision,
+        class_filter=content_class,
+        error_class=error_class,
+        album=album,
+        track_ref_id=track_ref_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/videos")
+def list_videos(
+    request: Request,
+    status_filter: str | None = Query(default=None, alias="status"),
+    artist_id: int | None = None,
+    decision: str | None = None,
+    pending: bool = False,
+    content_class: str | None = None,
+    error_class: str | None = None,
+    album: str | None = None,
+    track_ref_id: int | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    """Videos with score, signals, thumbnail, track match and candidate provenance."""
+    total, rows = find_videos(
         get_db(request),
         status_filter=status_filter,
         artist_id=artist_id,
         decision=decision,
+        pending=pending,
+        content_class=content_class,
+        error_class=error_class,
+        album=album,
+        track_ref_id=track_ref_id,
         limit=limit,
         offset=offset,
     )
