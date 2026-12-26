@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from m3_fixtures import connect, m3_settings, seed_library
+from m3_fixtures import DEFAULT_TRACK_FILENAME, album_dir, connect, m3_settings, seed_library
 from test_discovery import (
     FakeProber,
     FakeYTMusic,
@@ -22,7 +24,7 @@ from test_discovery import (
     videos,
 )
 
-from vibarr import discovery, download, sync, worker
+from vibarr import discovery, download, library, sync, worker
 from vibarr.adapters.base import AdapterError
 from vibarr.adapters.lidarr import LidarrAdapter, LidarrAlbum, LidarrArtist, LidarrTrack
 from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter
@@ -574,3 +576,408 @@ def test_a_shared_video_that_matches_the_other_artist_is_kept(
 
     assert report["videos_rejected"] == 0
     assert rows_of(conn, "video") == before
+
+
+# --------------------------------------------------------------------------- deletion
+
+PLACED = "aaaaaaaaaa1"
+PLACED_TITLE = "Artist One - Song One (Official Music Video)"
+
+
+def place_unmatched(tmp_path: Path, **overrides: str) -> tuple[Settings, sqlite3.Connection, Path]:
+    """Download one video with the rule off, then hand back settings with the rule on."""
+    overrides = {"VIBARR_OUTPUT_MODE": "global", **overrides}
+    off = rule_settings(tmp_path, **{**overrides, "VIBARR_REQUIRE_TRACK_MATCH": "false"})
+    conn = connect(off)
+    seed_library(conn, off, decision="auto")
+    seed_candidate(conn, PLACED, PLACED_TITLE)
+    conn.execute("UPDATE candidate SET source = 'ytmusic_omv', channel_role = 'official'")
+    link_lidarr(conn)
+    assert download.sweep(off, conn).new == 1
+    if not download.archive_contains(off.archive_path, PLACED):
+        with off.archive_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"youtube {PLACED}\n")
+    path = Path(str(videos(conn)[PLACED]["path"]))
+    return rule_settings(tmp_path, **overrides), conn, path
+
+
+def listing(settings: Settings, title: str = "Other Song", duration_s: int = 214) -> FakeLidarr:
+    """Lidarr lists the placed video's track under ``title``."""
+    track = lidarr_track(
+        1,
+        title,
+        duration_s,
+        has_file=True,
+        track_file_id=1,
+        path=str(album_dir(settings) / DEFAULT_TRACK_FILENAME),
+    )
+    return FakeLidarr({1: [track]})
+
+
+def media_tree(settings: Settings) -> dict[str, bytes]:
+    return {
+        f"{root.name}/{name}": data
+        for root in (settings.musicvideos_dir, settings.music_dir)
+        for name, data in file_tree(root).items()
+    }
+
+
+def sidecars_of(path: Path) -> list[Path]:
+    return [
+        path.with_name(path.stem + suffix)
+        for suffix in SHARE_SIDECARS
+        if path.with_name(path.stem + suffix).is_file()
+    ]
+
+
+def assert_nothing_deleted(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    before: tuple[dict[str, bytes], dict[str, object]],
+) -> None:
+    assert (media_tree(settings), dict(videos(conn)[PLACED])) == before
+    assert download.archive_contains(settings.archive_path, PLACED)
+
+
+def state(
+    settings: Settings, conn: sqlite3.Connection
+) -> tuple[dict[str, bytes], dict[str, object]]:
+    return media_tree(settings), dict(videos(conn)[PLACED])
+
+
+@pytest.mark.parametrize("profile", ["kodi", "plex", "plex-series"])
+def test_deletion_removes_only_the_owned_video_and_its_sidecars(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, profile: str
+) -> None:
+    settings, conn, path = place_unmatched(tmp_path, VIBARR_NFO_PROFILE=profile)
+    other = place_files(settings, "bbbbbbbbbb1", "Keeper")
+    path.with_name(path.stem + ".srt").write_bytes(b"subtitles")
+    (path.parent / "poster.jpg").write_bytes(b"artwork")
+    assert (album_dir(settings) / DEFAULT_TRACK_FILENAME).is_file()
+    owned = [path, *sidecars_of(path)]
+    assert path.with_suffix(".nfo") in owned
+    before = media_tree(settings)
+
+    with caplog.at_level(logging.WARNING, logger="vibarr.track_rule"):
+        report = run_sync(settings, conn, listing(settings))
+
+    assert report["videos_deleted"] == 1
+    gone = {
+        f"{settings.musicvideos_dir.name}/{item.relative_to(settings.musicvideos_dir)}"
+        for item in owned
+    }
+    assert media_tree(settings) == {k: v for k, v in before.items() if k not in gone}
+    assert other.is_file()
+    row = videos(conn)[PLACED]
+    assert (row["status"], row["decision"]) == ("rejected", "rejected")
+    assert (row["error_class"], row["path"]) == ("no_track_match", None)
+    assert not download.archive_contains(settings.archive_path, PLACED)
+    expected = {"artist": "Artist One", "title": PLACED_TITLE, "path": str(path)}
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "track_rule_deleted"]
+    assert {key: getattr(record, key) for key in expected} == expected
+    assert getattr(record, "video_id", None) == PLACED
+    event = conn.execute("SELECT * FROM event WHERE kind = 'track_rule_deleted'").fetchone()
+    assert event["video_id"] == PLACED
+    payload = json.loads(str(event["payload_json"]))
+    assert {key: payload[key] for key in expected} == expected
+    assert library.artist_library_counts(conn, 1).obtained == 0
+    conn.close()
+
+
+@pytest.mark.parametrize("at_link", ["own_link", "link_to_another_video", "real_file"])
+def test_deletion_removes_only_the_owned_album_link(tmp_path: Path, at_link: str) -> None:
+    settings, conn, path = place_unmatched(tmp_path, VIBARR_OUTPUT_MODE="symlink")
+    event = conn.execute("SELECT * FROM event WHERE kind = 'symlink_created'").fetchone()
+    link = Path(json.loads(str(event["payload_json"]))["link_path"])
+    assert link.parent == album_dir(settings)
+    assert link.is_symlink()
+    audio = album_dir(settings) / DEFAULT_TRACK_FILENAME
+    audio_bytes = audio.read_bytes()
+    second = place_files(settings, "bbbbbbbbbb1", "Second")
+    if at_link == "link_to_another_video":
+        seed_video(
+            conn,
+            "bbbbbbbbbb1",
+            "Second",
+            status="downloaded",
+            decision="approved",
+            path=second,
+        )
+        link.unlink()
+        link.symlink_to(second)
+    elif at_link == "real_file":
+        link.unlink()
+        link.write_bytes(b"a real file")
+    destination = os.readlink(link) if link.is_symlink() else None
+    owned = [path, *sidecars_of(path)]
+
+    run_sync(settings, conn, listing(settings))
+
+    if at_link == "own_link":
+        assert not os.path.lexists(link)
+    elif at_link == "link_to_another_video":
+        assert os.readlink(link) == destination
+        assert second.is_file()
+    else:
+        assert link.read_bytes() == b"a real file"
+    assert audio.read_bytes() == audio_bytes
+    assert not any(item.exists() for item in owned)
+    row = videos(conn)[PLACED]
+    assert (row["status"], row["error_class"]) == ("rejected", "no_track_match")
+    conn.close()
+
+
+def test_a_sidecar_that_names_another_video_is_kept(tmp_path: Path) -> None:
+    settings, conn, path = place_unmatched(tmp_path)
+    named = [path.with_suffix(".nfo"), path.with_name(path.stem + ".info.json")]
+    for sidecar in named:
+        sidecar.write_bytes(b"describes bbbbbbbbbb1")
+
+    run_sync(settings, conn, listing(settings))
+
+    assert not path.exists()
+    assert sidecars_of(path) == named
+    conn.close()
+
+
+def test_a_second_run_is_a_no_op(tmp_path: Path) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+
+    def snapshot() -> tuple[object, ...]:
+        events = conn.execute("SELECT COUNT(*) FROM event").fetchone()[0]
+        return rows_of(conn, "video"), rows_of(conn, "candidate"), events, media_tree(settings)
+
+    assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 1
+    before = snapshot()
+
+    report = run_sync(settings, conn, listing(settings))
+
+    assert report["videos_deleted"] == 0
+    assert snapshot() == before
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fetch_failed",
+        "album_fetch_failed",
+        "later_artist_failed",
+        "zero_tracks",
+        "short_list",
+        "count_unknown",
+        "trackfile_missing",
+    ],
+)
+def test_nothing_is_deleted_when_the_sync_is_not_trusted(tmp_path: Path, case: str) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    # The stored catalogue no longer matches either, so only the safety check protects the file.
+    conn.execute("UPDATE track_ref SET title = 'Other Song'")
+    before = state(settings, conn)
+    lidarr = listing(settings)
+    if case == "fetch_failed":
+        lidarr.failing_tracks.add(1)
+    elif case == "album_fetch_failed":
+        lidarr.failing_albums.add(1)
+    elif case == "later_artist_failed":
+        lidarr.track_lists[2] = [lidarr_track(201, "Elsewhere", artist_id=2)]
+        lidarr.listed.add(2)
+        lidarr.counts[2] = 1
+        lidarr.failing_tracks.add(2)
+    elif case == "zero_tracks":
+        lidarr.track_lists[1] = []
+        lidarr.counts[1] = 0
+    elif case == "short_list":
+        lidarr.counts[1] = 2
+    elif case == "count_unknown":
+        lidarr.counts[1] = None
+    else:
+        lidarr.track_lists[1].append(lidarr_track(2, "Elsewhere", has_file=True, track_file_id=9))
+        lidarr.counts[1] = 2
+
+    if case.endswith("failed"):
+        with pytest.raises(AdapterError):
+            run_sync(settings, conn, lidarr)
+    else:
+        assert run_sync(settings, conn, lidarr)["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+@pytest.mark.parametrize("how", ["full", "single"])
+def test_nothing_is_deleted_when_the_artist_is_gone_from_lidarr(tmp_path: Path, how: str) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    conn.execute("UPDATE track_ref SET title = 'Other Song'")
+    before = state(settings, conn)
+    lidarr = listing(settings)
+    lidarr.listed.clear()
+
+    assert run_sync(settings, conn, lidarr, how)["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+@pytest.mark.parametrize("how", ["approve", "relink", "relink_v081"])
+def test_a_video_a_human_approved_or_relinked_is_not_deleted(tmp_path: Path, how: str) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    if how == "approve":
+        routes_videos.approve_video(conn, PLACED)
+    elif how == "relink":
+        routes_videos.relink_video(conn, PLACED, 1)
+    else:
+        # An older version linked it; only the event survives a later version note.
+        discovery.record_event(
+            conn, kind="video_relinked", artist_id=1, video_id=PLACED, payload={}
+        )
+        conn.execute("UPDATE video SET version_note = 'something else'")
+    before = state(settings, conn)
+
+    assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+@pytest.mark.parametrize("unknown", ["video", "track"])
+def test_an_unknown_duration_never_deletes_a_file(tmp_path: Path, unknown: str) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    if unknown == "video":
+        conn.execute("UPDATE video SET duration_s = NULL")
+        conn.execute("UPDATE candidate SET duration_s = NULL")
+    before = state(settings, conn)
+    lidarr = listing(settings, "Song One", 214 if unknown == "video" else 0)
+
+    assert run_sync(settings, conn, lidarr)["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+def test_an_unlinked_video_with_a_track_match_is_kept(tmp_path: Path) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    conn.execute("UPDATE video SET status = 'unlinked'")
+    before = state(settings, conn)
+
+    assert run_sync(settings, conn, listing(settings, "Song One"))["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+def test_a_linked_video_that_still_matches_is_not_moved_or_changed(tmp_path: Path) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    before = state(settings, conn)
+
+    report = run_sync(settings, conn, listing(settings, "Song One"))
+
+    assert (report["videos_deleted"], report["videos_rejected"]) == (0, 0)
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+def test_an_inline_video_is_never_deleted(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    settings, conn, path = place_unmatched(tmp_path, VIBARR_OUTPUT_MODE="inline")
+    assert path.parent == album_dir(settings)
+    before = state(settings, conn)
+
+    with caplog.at_level(logging.WARNING, logger="vibarr.track_rule"):
+        report = run_sync(settings, conn, listing(settings))
+
+    assert report["videos_deleted"] == 0
+    assert_nothing_deleted(settings, conn, before)
+    kept = [r for r in caplog.records if getattr(r, "event", None) == "track_rule_kept"]
+    assert [getattr(record, "reason", None) for record in kept] == ["outside_share"]
+    conn.close()
+
+
+def test_a_path_shared_with_another_video_is_kept(tmp_path: Path) -> None:
+    settings, conn, path = place_unmatched(tmp_path)
+    seed_video(conn, "bbbbbbbbbb1", "Twin", status="downloaded", decision="approved", path=path)
+    before = state(settings, conn)
+
+    assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+def test_an_unavailable_share_changes_nothing(tmp_path: Path) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    away = tmp_path / "unmounted"
+    settings.musicvideos_dir.rename(away)
+    before = dict(videos(conn)[PLACED])
+    files = file_tree(away)
+
+    assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 0
+
+    assert dict(videos(conn)[PLACED]) == before
+    assert file_tree(away) == files
+    assert download.archive_contains(settings.archive_path, PLACED)
+    conn.close()
+
+
+def test_a_failed_unlink_keeps_the_row_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, conn, path = place_unmatched(tmp_path)
+    row = dict(videos(conn)[PLACED])
+    real_unlink = Path.unlink
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise OSError("invented failure")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", refuse)
+        assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 0
+    assert path.is_file()
+    assert dict(videos(conn)[PLACED]) == row
+
+    assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 1
+    assert not path.exists()
+    conn.close()
+
+
+def test_a_shared_video_is_kept_while_the_other_artist_is_not_synced(tmp_path: Path) -> None:
+    settings, conn, _ = place_unmatched(tmp_path)
+    seed_artist(conn, artist_id=2, name="Artist Two")
+    conn.execute("UPDATE artist SET lidarr_artist_id = 2 WHERE id = 2")
+    seed_candidate(conn, PLACED, PLACED_TITLE, artist_id=2)
+    before = state(settings, conn)
+
+    assert run_sync(settings, conn, listing(settings), "single")["videos_deleted"] == 0
+
+    assert_nothing_deleted(settings, conn, before)
+    conn.close()
+
+
+def test_a_deleted_video_returns_when_its_track_appears(tmp_path: Path) -> None:
+    settings, conn, path = place_unmatched(tmp_path)
+    assert run_sync(settings, conn, listing(settings))["videos_deleted"] == 1
+
+    assert run_sync(settings, conn, listing(settings, "Song One"))["videos_restored"] == 1
+    assert download.sweep(settings, conn).new == 1
+
+    assert videos(conn)[PLACED]["status"] == "downloaded"
+    assert path.is_file()
+    conn.close()
+
+
+@pytest.mark.parametrize("how", ["full", "single"])
+def test_rule_off_changes_nothing_and_deletes_nothing(tmp_path: Path, how: str) -> None:
+    _, conn, _ = place_unmatched(tmp_path)
+    off = rule_settings(tmp_path, VIBARR_REQUIRE_TRACK_MATCH="false", VIBARR_OUTPUT_MODE="global")
+    seed_video(conn, "bbbbbbbbbb1", "Waiting Stray")
+    before = rows_of(conn, "video"), rows_of(conn, "candidate"), media_tree(off)
+    lidarr = listing(off)
+
+    report = run_sync(off, conn, lidarr, how)
+
+    assert (rows_of(conn, "video"), rows_of(conn, "candidate"), media_tree(off)) == before
+    assert (report["videos_rejected"], report["videos_deleted"]) == (0, 0)
+    if how == "single":
+        assert lidarr.artist_calls == 0
+    conn.close()

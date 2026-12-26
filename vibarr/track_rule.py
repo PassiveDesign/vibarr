@@ -12,6 +12,7 @@ is undone when a later sync brings a matching track.  Files are deleted in exact
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 from collections import Counter
 from collections.abc import Sequence
@@ -34,6 +35,18 @@ MESSAGE: Final[str] = "no track Lidarr lists for this artist matches the title a
 Verdict = Literal["match", "unknown", "none"]
 
 _WAITING: Final[tuple[str, ...]] = ("discovered", "queued", "failed")
+
+#: Per-video files Vibarr writes beside a placed video.  Folder and show art is shared: not listed.
+SIDECAR_SUFFIXES: Final[tuple[str, ...]] = (
+    ".nfo",
+    ".jpg",
+    "-fanart.jpg",
+    "-thumb.jpg",
+    ".info.json",
+    ".description",
+)
+#: Sidecars that contain the video id: deleted only when they name this video.
+_NAMED_SUFFIXES: Final[frozenset[str]] = frozenset({".nfo", ".info.json"})
 
 
 def _now() -> str:
@@ -272,7 +285,9 @@ def _apply_one(
     if not evaluation.lidarr_artists | {int(row["artist_id"])} <= trusted:
         return "kept"
     if library.is_obtained({"status": row["status"], "path": row["path"]}):
-        return "kept"  # Step 7 replaces this line
+        if evaluation.verdict == "unknown":
+            return "kept"
+        return "deleted" if _delete(settings, conn, row) else "kept"
     return "rejected" if _reject(conn, video_id, _WAITING) else "kept"
 
 
@@ -298,3 +313,103 @@ def _restore(
             (_now(), video_id),
         )
     return "kept" if decision == "rejected" else "restored"
+
+
+def _keep_reason(
+    settings: Settings, conn: sqlite3.Connection, video_id: str, path: Path
+) -> str | None:
+    """Why this placed file must stay, or ``None`` when it may be deleted."""
+    if not storage.is_within(settings.musicvideos_dir, path):
+        return "outside_share"
+    if path.suffix != ".mp4" or path.is_symlink() or (path.exists() and not path.is_file()):
+        return "not_a_vibarr_video"
+    if not path.parent.is_dir():
+        return "share_unavailable"
+    shared = conn.execute(
+        "SELECT 1 FROM video WHERE path = ? AND video_id <> ? LIMIT 1", (str(path), video_id)
+    ).fetchone()
+    return "path_shared" if shared is not None else None
+
+
+def _names_video(path: Path, video_id: str) -> bool:
+    try:
+        return video_id.encode("utf-8") in path.read_bytes()
+    except OSError:
+        return False
+
+
+def _sidecars(path: Path, video_id: str) -> list[Path]:
+    found: list[Path] = []
+    for suffix in SIDECAR_SUFFIXES:
+        sidecar = path.with_name(path.stem + suffix)
+        if sidecar.is_symlink() or not sidecar.is_file():
+            continue
+        if suffix in _NAMED_SUFFIXES and not _names_video(sidecar, video_id):
+            continue
+        found.append(sidecar)
+    return found
+
+
+def _album_links(conn: sqlite3.Connection, path: Path, video_id: str) -> list[Path]:
+    """Symlinks Vibarr recorded for this video that still point at ``path`` (symlink mode)."""
+    rows = conn.execute(
+        "SELECT DISTINCT json_extract(payload_json, '$.link_path') AS link FROM event "
+        "WHERE video_id = ? AND kind = 'symlink_created'",
+        (video_id,),
+    ).fetchall()
+    links = [Path(str(row["link"])) for row in rows if row["link"]]
+    return [link for link in links if link.is_symlink() and link.parent / os.readlink(link) == path]
+
+
+def _delete(settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Delete one placed video with its own sidecars, then mark the row; False when kept.
+
+    The video goes last and the row after it, so an interrupted run is finished by the next one.
+    """
+    from vibarr import download
+
+    video_id, artist_id = str(row["video_id"]), int(row["artist_id"])
+    path = Path(str(row["path"]))
+    details = {"artist": str(row["artist_name"]), "title": str(row["title"]), "path": str(path)}
+    keep = _keep_reason(settings, conn, video_id, path)
+    if keep is not None:
+        logger.warning(
+            "unmatched video kept",
+            extra={"event": "track_rule_kept", "video_id": video_id, "reason": keep, **details},
+        )
+        return False
+    sidecars = _sidecars(path, video_id)
+    for target in (*_album_links(conn, path, video_id), *sidecars, path):
+        removal = storage.remove_owned_file(
+            settings, conn, target, reason=REASON, artist_id=artist_id, video_id=video_id
+        )
+        if not removal.deleted:
+            return False
+    archive_removed = download.remove_from_archive(settings.archive_path, video_id)
+    now = _now()
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE video SET status = 'rejected', decision = 'rejected', track_ref_id = NULL, "
+            "match_confidence = NULL, path = NULL, size_bytes = NULL, quality = NULL, "
+            "error_class = ?, error_message = ?, updated_at = ? WHERE video_id = ?",
+            (REASON, MESSAGE, now, video_id),
+        )
+        _reject_candidates(conn, video_id, now)
+        download.cancel_refused_download_jobs(conn, video_id, error=MESSAGE)
+        storage.record_event(
+            conn,
+            kind="track_rule_deleted",
+            artist_id=artist_id,
+            video_id=video_id,
+            payload={
+                "reason": REASON,
+                **details,
+                "sidecars": [str(item) for item in sidecars],
+                "archive_removed": archive_removed,
+            },
+        )
+    logger.warning(
+        "deleted a video that matches no Lidarr track",
+        extra={"event": "track_rule_deleted", "video_id": video_id, **details},
+    )
+    return True
