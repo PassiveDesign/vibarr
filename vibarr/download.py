@@ -2237,6 +2237,8 @@ class DownloadPool(threading.Thread):
                 if not batch:
                     self._stop_event.wait(self._poll_interval_s)
                     continue
+                # Read again: a change saved before these jobs were claimed applies to them.
+                settings = self._current()
                 for job_id, video_id in batch:
                     future = self._executor.submit(
                         _run_claimed_job,

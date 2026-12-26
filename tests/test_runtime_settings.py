@@ -420,6 +420,75 @@ def test_the_worker_uses_changed_settings(tmp_path: Path) -> None:
     assert seen == [30, 7]
 
 
+def test_a_worker_job_uses_settings_saved_before_it_was_claimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = make_settings(tmp_path)
+    conn = open_db(base)
+    store = SettingsStore(base, conn)
+    claim_next = worker.claim_next
+    seen: list[int] = []
+    queued: list[int] = []
+
+    def save_then_claim(
+        job_conn: sqlite3.Connection, *, types: tuple[str, ...] | None = None
+    ) -> sqlite3.Row | None:
+        # The save and the new job arrive after the worker's pass has begun.
+        if not queued:
+            store.apply(job_conn, {"backfill_depth": 7}, actor="test")
+            queued.append(worker.enqueue(job_conn, "discover", {}))
+        return claim_next(job_conn, types=types)
+
+    def record(
+        settings: Settings, job_conn: sqlite3.Connection, payload: Mapping[str, object]
+    ) -> None:
+        seen.append(settings.backfill_depth)
+
+    monkeypatch.setattr(worker, "claim_next", save_then_claim)
+    thread = worker.Worker(
+        base, poll_interval_s=0.02, handlers={"discover": record}, current=store.current
+    )
+    thread.start()
+    try:
+        wait_for(lambda: len(seen) == 1)
+    finally:
+        thread.stop()
+        conn.close()
+    assert seen == [7]
+
+
+def test_a_download_uses_settings_saved_before_it_was_claimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = m3_settings(tmp_path)
+    conn = open_db(base)
+    seed_library(conn, base, video_id="aaaaaaaaa00")
+    store = SettingsStore(base, conn)
+    claim = download._claimed_download_jobs
+    seen: list[int] = []
+
+    def save_then_claim(job_conn: sqlite3.Connection, limit: int) -> list[tuple[int, str]]:
+        store.apply(job_conn, {"backfill_depth": 7}, actor="test")
+        return claim(job_conn, limit)
+
+    def record(settings: Settings, job_id: int, video_id: str, **kwargs: object) -> SimpleNamespace:
+        seen.append(settings.backfill_depth)
+        return SimpleNamespace(outcome="failed")
+
+    monkeypatch.setattr(download, "_claimed_download_jobs", save_then_claim)
+    monkeypatch.setattr(download, "_run_claimed_job", record)
+    download.enqueue_download_jobs(conn, download.downloadable_videos(conn))
+    pool = download.DownloadPool(base, poll_interval_s=0.02, current=store.current)
+    pool.start()
+    try:
+        wait_for(lambda: len(seen) == 1)
+    finally:
+        conn.execute("UPDATE job SET state = 'done'")
+        pool.stop()
+        conn.close()
+    assert seen == [7]
+
+
 def test_cli_commands_use_saved_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VIBARR_DB_PATH", str(tmp_path / "config" / "vibarr.db"))
     monkeypatch.setenv("VIBARR_MUSICVIDEOS_DIR", str(tmp_path / "musicvideos"))

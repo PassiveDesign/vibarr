@@ -288,11 +288,18 @@ def run_once(
     handlers: Mapping[str, Handler] | None = None,
     *,
     types: Sequence[str] | None = None,
+    current: Callable[[], Settings] | None = None,
 ) -> int | None:
-    """Claim and execute at most one job; return its id (or ``None``)."""
+    """Claim and execute at most one job; return its id (or ``None``).
+
+    ``current`` is read after the claim and replaces ``settings`` for the job, so a job never
+    runs with settings older than itself.
+    """
     row = claim_next(conn, types=types)
     if row is None:
         return None
+    if current is not None:
+        settings = current()
     job_id = int(row["id"])
     job_type = str(row["type"])
     payload: Mapping[str, object] = {}
@@ -352,10 +359,11 @@ class Worker(threading.Thread):
             while not self._stop_event.is_set():
                 try:
                     job_id = run_once(
-                        self._current(),
+                        self._settings,
                         self._conn,
                         self._handlers,
                         types=WORKER_JOB_TYPES,
+                        current=self._current,
                     )
                 except Exception:  # noqa: BLE001 - the loop must survive a bad job
                     logger.exception("worker loop error", extra={"event": "worker_error"})
