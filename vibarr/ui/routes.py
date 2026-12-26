@@ -10,13 +10,14 @@ from __future__ import annotations
 import logging
 import secrets
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
@@ -443,9 +444,109 @@ def review_page(
             "classes": list(content.CLASSES),
             "artists": _pending_artists(conn, artist),
             "artist_id": artist,
+            "approve_all_url": _ui_url("/ui/review/approve-all", filters),
             "pager": _pager("/ui/review", filters, number, last),
             "keep": _set_params({**filters, "page": number}),
         },
+    )
+
+
+def _approve_all_filter(raw_class: str, raw_artist: str) -> tuple[str | None, int | None]:
+    """The filter to approve.  A bad value is refused: it must never widen to "everything"."""
+    if raw_class and raw_class not in content.CLASSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unknown content class"
+        )
+    return raw_class or None, _id_filter(raw_artist, "artist_id")
+
+
+def _approve_all_page(
+    request: Request,
+    *,
+    class_filter: str | None,
+    artist_id: int | None,
+    count: int,
+    skipped: tuple[routes_videos.SkippedVideo, ...],
+    token: str | None = None,
+    changed: bool = False,
+) -> HTMLResponse:
+    """The confirmation (``token`` set) or the report (``token`` is ``None``)."""
+    conn = get_db(request)
+    artist = str(_artist_row(conn, artist_id)["name"]) if artist_id is not None else ""
+    filters: dict[str, object] = {"class": class_filter, "artist_id": artist_id}
+    reasons = Counter(item.reason for item in skipped)
+    return templates.TemplateResponse(
+        request=request,
+        name="approve_all.html",
+        context={
+            "done": token is None,
+            "token": token,
+            "changed": changed,
+            "count": count,
+            "matched": count + len(skipped),
+            "skipped": [item.as_dict() for item in skipped],
+            "reasons": [
+                {"count": number, "message": routes_videos.SKIP_MESSAGES[reason]}
+                for reason, number in reasons.most_common()
+            ],
+            "still_pending": any(item.reason != routes_videos.NOT_PENDING for item in skipped),
+            "content_class": class_filter or "",
+            "artist": artist,
+            "keep": _set_params(filters),
+            "review_url": _ui_url("/ui/review", filters),
+            "max_per_hour": get_settings(request).max_downloads_per_hour,
+        },
+    )
+
+
+@router.get(
+    "/review/approve-all", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)]
+)
+def approve_all_page(
+    request: Request,
+    content_class: str = Query(default="", alias="class"),
+    artist_id: str = "",
+    changed: bool = False,
+) -> HTMLResponse:
+    """Show how many videos "Approve all" would approve and skip.  Changes nothing."""
+    class_filter, artist = _approve_all_filter(content_class, artist_id)
+    plan = routes_videos.plan_bulk_approval(
+        get_settings(request), get_db(request), class_filter=class_filter, artist_id=artist
+    )
+    return _approve_all_page(
+        request,
+        class_filter=class_filter,
+        artist_id=artist,
+        count=len(plan.ready),
+        skipped=plan.skipped,
+        token=plan.token,
+        changed=changed,
+    )
+
+
+@router.post("/review/approve-all", dependencies=[Depends(require_ui_auth)])
+def approve_all_form(request: Request, form: FormFields) -> Response:
+    """Approve exactly the confirmed videos, or ask again when that set has changed."""
+    class_filter, artist = _approve_all_filter(form.get("class", ""), form.get("artist_id", ""))
+    result = routes_videos.approve_pending(
+        get_settings(request),
+        get_db(request),
+        token=form.get("token", ""),
+        class_filter=class_filter,
+        artist_id=artist,
+        actor="user",
+    )
+    if result is None:
+        again: dict[str, object] = {"class": class_filter, "artist_id": artist, "changed": "true"}
+        return RedirectResponse(
+            url=_ui_url("/ui/review/approve-all", again), status_code=status.HTTP_303_SEE_OTHER
+        )
+    return _approve_all_page(
+        request,
+        class_filter=class_filter,
+        artist_id=artist,
+        count=result.approved,
+        skipped=result.skipped,
     )
 
 

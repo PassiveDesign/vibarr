@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from vibarr import db
+from vibarr import db, download
 from vibarr.api import routes_videos
 from vibarr.api.app import create_app
 from vibarr.config import Settings, load_settings
@@ -311,3 +311,81 @@ def test_a_video_decided_during_the_run_is_skipped_not_overwritten(
     assert result.approved == 2
     assert _reasons(result.skipped)[V1] == "not_pending"
     assert _decision(conn, V1) == "rejected"
+
+
+# --- approve all: the pages -----------------------------------------------------------------
+
+
+def _token(text: str) -> str:
+    found = re.search(r'name="token" value="([0-9a-f]{64})"', text)
+    assert found is not None
+    return found.group(1)
+
+
+def test_approve_all_confirms_the_count_before_changing_anything(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    assert 'href="/ui/review/approve-all"' in client.get("/ui/review").text
+    before = _dump(conn)
+    page = client.get("/ui/review/approve-all")
+    assert page.status_code == 200
+    assert "5 video(s) match" in page.text
+    assert "3 will be approved and 2 skipped" in page.text
+    assert "Approve 3 video(s)</button>" in page.text
+    assert _dump(conn) == before
+
+
+def test_approve_all_covers_every_page_of_the_filter_only(
+    client: TestClient, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_routes, "REVIEW_PAGE_SIZE", 1)
+    token = _token(client.get("/ui/review/approve-all", params={"artist_id": "1"}).text)
+    done = client.post("/ui/review/approve-all", data={"artist_id": "1", "token": token})
+    assert done.status_code == 200
+    assert "Approved 2 video(s)" in done.text
+    assert [_decision(conn, video_id) for video_id in (V1, V2, V5)] == [
+        "approved",
+        "approved",
+        None,
+    ]
+
+
+def test_approve_all_reports_skipped_videos_with_the_reason(
+    client: TestClient, conn: sqlite3.Connection
+) -> None:
+    fields = {"token": _token(client.get("/ui/review/approve-all").text)}
+    report = client.post("/ui/review/approve-all", data=fields)
+    text = unescape(report.text)
+    for expected in (
+        f"video_id={V3}",
+        f"video_id={V4}",
+        "no track Lidarr lists for this artist matches the title and duration",
+        "the title matches a track, but a duration is missing",
+        "Skipped videos stay in the review queue.",
+    ):
+        assert expected in text
+    assert _decision(conn, V3) is None
+    assert _decision(conn, V4) is None
+    before = _dump(conn)
+    again = client.post("/ui/review/approve-all", data=fields, follow_redirects=False)
+    assert again.status_code == 303
+    assert again.headers["location"] == "/ui/review/approve-all?changed=true"
+    assert "Nothing was approved" in client.get(again.headers["location"]).text
+    assert _dump(conn) == before
+
+
+def test_approve_all_respects_the_download_budget_and_bad_filters(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, VIBARR_MAX_DOWNLOADS_PER_HOUR="1")
+    with _client(settings) as client:
+        conn = db.connect(settings.db_path)
+        for bad in ({"class": "bogus"}, {"artist_id": "abc"}):
+            assert client.get("/ui/review/approve-all", params=bad).status_code == 422
+            assert client.post("/ui/review/approve-all", data=bad).status_code == 422
+        assert _decision(conn, V1) is None
+        token = _token(client.get("/ui/review/approve-all").text)
+        assert client.post("/ui/review/approve-all", data={"token": token}).status_code == 200
+        assert conn.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 0
+        client.post("/ui/jobs/sweep", data={"artist_id": ""})
+        assert conn.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 3
+        assert download.download_claim_budget(settings, conn).allowed == 1
+        conn.close()
