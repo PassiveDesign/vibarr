@@ -15,9 +15,12 @@ import pytest
 from vibarr import cli
 from vibarr.config import (
     DEFAULT_SCORE_KEYWORDS,
+    RUNTIME_FIELDS,
     SECRET_FIELD_NAMES,
+    Settings,
     SettingsError,
     load_settings,
+    parse_field,
     startup_warnings,
 )
 from vibarr.log import (
@@ -397,3 +400,66 @@ def test_require_track_match_defaults_on_and_parses() -> None:
     assert off.require_track_match is False
     with pytest.raises(SettingsError):
         load_settings({"VIBARR_REQUIRE_TRACK_MATCH": "maybe"})
+
+
+def test_parse_field_covers_every_runtime_field() -> None:
+    assert len(RUNTIME_FIELDS) == len(set(RUNTIME_FIELDS)) == 24
+    for name in RUNTIME_FIELDS:
+        default = Settings.model_fields[name].default
+        if isinstance(default, bool):
+            text = "true" if default else "false"
+        elif isinstance(default, tuple):
+            text = ", ".join(default)
+        else:
+            text = str(default)
+        errors: list[str] = []
+        assert parse_field(errors, name, text) == default, name
+        assert errors == [], name
+
+
+def test_an_empty_runtime_variable_counts_as_not_set() -> None:
+    settings = load_settings(
+        {
+            "VIBARR_CONCURRENCY": "",
+            "VIBARR_REQUIRE_TRACK_MATCH": "  ",
+            "VIBARR_QUIET_HOURS": "",
+            "VIBARR_SWEEP_CRON": "",
+        }
+    )
+    assert settings == Settings()
+    assert settings.model_fields_set == set()
+
+    keywords = load_settings({"VIBARR_SCORE_KEYWORDS": ""})
+    assert keywords.score_keywords == ()
+    assert keywords.model_fields_set == {"score_keywords"}
+
+
+@pytest.mark.parametrize(
+    ("environ", "message"),
+    [
+        ({"VIBARR_CONCURRENCY": "9"}, "invalid configuration:\n  VIBARR_CONCURRENCY: must be 1–4"),
+        (
+            {"VIBARR_PROBE_TITLES": "maybe"},
+            "invalid configuration:\n  VIBARR_PROBE_TITLES: must be a boolean (true/false), "
+            "got 'maybe'",
+        ),
+        (
+            {"VIBARR_SWEEP_CRON": "daily"},
+            "invalid configuration:\n  VIBARR_SWEEP_CRON: must be a 5-field crontab expression "
+            "(Wrong number of fields; got 1, expected 5)",
+        ),
+        (
+            {"VIBARR_QUIET_HOURS": "25:00"},
+            "invalid configuration:\n  VIBARR_QUIET_HOURS: must be empty or HH:MM-HH:MM, "
+            "got '25:00'",
+        ),
+        (
+            {"VIBARR_SCORE_REVIEW_MIN": "90"},
+            "VIBARR_SCORE_REVIEW_MIN: must be <= VIBARR_SCORE_AUTO_ACCEPT",
+        ),
+    ],
+)
+def test_env_error_messages_are_unchanged(environ: dict[str, str], message: str) -> None:
+    with pytest.raises(SettingsError) as excinfo:
+        load_settings(environ)
+    assert str(excinfo.value) == message

@@ -4,6 +4,9 @@
 message, and returns a frozen :class:`Settings`.  Malformed values fail fast and *every*
 offending variable is listed in the raised :class:`SettingsError`.  Secret values are never
 echoed in error messages and are redacted by the logging filter (:mod:`vibarr.log`).
+
+The behaviour settings in :data:`RUNTIME_FIELDS` can be overridden from the database by
+:mod:`vibarr.runtime_settings`; a variable that is set still wins.
 """
 
 from __future__ import annotations
@@ -63,6 +66,75 @@ SECRET_FIELD_NAMES: tuple[str, ...] = (
 )
 
 _QUIET_HOURS_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
+
+
+MAX_CONCURRENCY: Final[int] = 4
+
+#: Inclusive ``(minimum, maximum, message)`` for every whole-number variable.
+INT_RULES: Final[dict[str, tuple[int | None, int | None, str | None]]] = {
+    "port": (1, 65535, "must be 1–65535"),
+    "puid": (0, None, "must be a non-negative integer"),
+    "pgid": (0, None, "must be a non-negative integer"),
+    "plex_section_id": (0, None, "must be a non-negative integer"),
+    "plex_video_section_id": (0, None, "must be a non-negative integer"),
+    "drain_timeout_s": (0, None, "must be a non-negative integer"),
+    "concurrency": (1, MAX_CONCURRENCY, f"must be 1–{MAX_CONCURRENCY}"),
+    "max_downloads_per_hour": (1, None, "must be >= 1"),
+    "max_height": (144, None, "must be >= 144"),
+    "backfill_depth": (1, None, "must be >= 1"),
+    "duration_tolerance_s": (0, 3600, "must be 0–3600"),
+    "score_auto_accept": (0, 100, "must be 0–100"),
+    "score_review_min": (0, 100, "must be 0–100"),
+    "score_w_source": (0, None, "must be >= 0"),
+    "score_w_channel_role": (0, None, "must be >= 0"),
+    "score_w_official_marker": (0, None, "must be >= 0"),
+    "score_w_duration_5": (0, None, "must be >= 0"),
+    "score_w_duration_10": (0, None, "must be >= 0"),
+    "score_w_duration_15": (0, None, "must be >= 0"),
+    "score_w_release_year": (0, None, "must be >= 0"),
+    "score_w_views": (0, None, "must be >= 0"),
+    "score_keyword_penalty": (0, None, "must be >= 0"),
+    "probe_timeout_s": (1, 60, "must be 1–60"),
+    "probe_limit": (1, 100000, "must be 1–100000"),
+    "disk_warn_pct": (0, 100, "must be 0–100"),
+    "plex_refresh_artist_debounce_s": (0, None, "must be a non-negative integer"),
+    "plex_refresh_library_debounce_s": (0, None, "must be a non-negative integer"),
+}
+BOOL_FIELDS: Final[tuple[str, ...]] = (
+    "require_track_match",
+    "write_nfo",
+    "channel_search",
+    "skip_artists_without_tracks",
+    "imvdb_enabled",
+    "probe_titles",
+)
+#: Behaviour settings the database may override, in the order the settings page shows them.
+RUNTIME_FIELDS: Final[tuple[str, ...]] = (
+    "score_auto_accept",
+    "score_review_min",
+    "score_keywords",
+    "score_keyword_penalty",
+    "duration_tolerance_s",
+    "require_track_match",
+    "probe_titles",
+    "max_height",
+    "max_downloads_per_hour",
+    "concurrency",
+    "quiet_hours",
+    "sweep_cron",
+    "disk_warn_pct",
+    "backfill_depth",
+    "channel_search",
+    "skip_artists_without_tracks",
+    "score_w_source",
+    "score_w_channel_role",
+    "score_w_official_marker",
+    "score_w_duration_5",
+    "score_w_duration_10",
+    "score_w_duration_15",
+    "score_w_release_year",
+    "score_w_views",
+)
 
 
 class SettingsError(ValueError):
@@ -309,6 +381,32 @@ def _parse_quiet_hours(errors: list[str], raw: str) -> str | None:
     return value
 
 
+def parse_field(errors: list[str], field: str, raw: str) -> object:
+    """Validate one number, switch, schedule or keyword list; ``None`` means an error was added.
+
+    The environment and the settings page both use this, so they accept the same values.
+    """
+    if field in INT_RULES:
+        minimum, maximum, label = INT_RULES[field]
+        return _parse_int(errors, field, raw, minimum=minimum, maximum=maximum, label=label)
+    if field in BOOL_FIELDS:
+        return _parse_bool(errors, field, raw)
+    if field == "sweep_cron":
+        return _parse_cron(errors, raw)
+    if field == "quiet_hours":
+        return _parse_quiet_hours(errors, raw)
+    if field == "score_keywords":
+        return _parse_csv(raw)
+    raise KeyError(field)
+
+
+def cross_field_errors(settings: Settings) -> list[str]:
+    """Rules that involve two settings."""
+    if settings.score_review_min > settings.score_auto_accept:
+        return [_format_error("score_review_min", "must be <= VIBARR_SCORE_AUTO_ACCEPT")]
+    return []
+
+
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     """Load and validate every ``VIBARR_*`` variable.
 
@@ -321,7 +419,13 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     values: dict[str, object] = {}
 
     def read(field: str) -> str | None:
-        return env.get(f"VIBARR_{field.upper()}")
+        raw = env.get(f"VIBARR_{field.upper()}")
+        # An emptied form field hands the setting to the settings page.  An empty keyword
+        # list is a value of its own: "no keywords".
+        emptiable = field in RUNTIME_FIELDS and field != "score_keywords"
+        if raw is not None and emptiable and not raw.strip():
+            return None
+        return raw
 
     text_fields = (
         "api_key",
@@ -334,64 +438,18 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         "imvdb_key",
         "ytdlp_bin",
     )
-    int_fields: dict[str, tuple[int | None, int | None, str | None]] = {
-        "port": (1, 65535, "must be 1–65535"),
-        "puid": (0, None, "must be a non-negative integer"),
-        "pgid": (0, None, "must be a non-negative integer"),
-        "plex_section_id": (0, None, "must be a non-negative integer"),
-        "plex_video_section_id": (0, None, "must be a non-negative integer"),
-        "drain_timeout_s": (0, None, "must be a non-negative integer"),
-        "concurrency": (1, 4, "must be 1–4"),
-        "max_downloads_per_hour": (1, None, "must be >= 1"),
-        "max_height": (144, None, "must be >= 144"),
-        "backfill_depth": (1, None, "must be >= 1"),
-        "duration_tolerance_s": (0, 3600, "must be 0–3600"),
-        "score_auto_accept": (0, 100, "must be 0–100"),
-        "score_review_min": (0, 100, "must be 0–100"),
-        "score_w_source": (0, None, "must be >= 0"),
-        "score_w_channel_role": (0, None, "must be >= 0"),
-        "score_w_official_marker": (0, None, "must be >= 0"),
-        "score_w_duration_5": (0, None, "must be >= 0"),
-        "score_w_duration_10": (0, None, "must be >= 0"),
-        "score_w_duration_15": (0, None, "must be >= 0"),
-        "score_w_release_year": (0, None, "must be >= 0"),
-        "score_w_views": (0, None, "must be >= 0"),
-        "score_keyword_penalty": (0, None, "must be >= 0"),
-        "probe_timeout_s": (1, 60, "must be 1–60"),
-        "probe_limit": (1, 100000, "must be 1–100000"),
-        "disk_warn_pct": (0, 100, "must be 0–100"),
-        "plex_refresh_artist_debounce_s": (0, None, "must be a non-negative integer"),
-        "plex_refresh_library_debounce_s": (0, None, "must be a non-negative integer"),
-    }
-    bool_fields = (
-        "require_track_match",
-        "write_nfo",
-        "channel_search",
-        "skip_artists_without_tracks",
-        "imvdb_enabled",
-        "probe_titles",
-    )
-
     for field in text_fields:
         raw_value = read(field)
         if raw_value is not None:
             values[field] = raw_value
 
-    for field, (minimum, maximum, label) in int_fields.items():
+    for field in (*INT_RULES, *BOOL_FIELDS, "sweep_cron", "quiet_hours", "score_keywords"):
         raw_value = read(field)
         if raw_value is None:
             continue
-        parsed = _parse_int(errors, field, raw_value, minimum=minimum, maximum=maximum, label=label)
+        parsed = parse_field(errors, field, raw_value)
         if parsed is not None:
             values[field] = parsed
-
-    for field in bool_fields:
-        raw_value = read(field)
-        if raw_value is None:
-            continue
-        parsed_bool = _parse_bool(errors, field, raw_value)
-        if parsed_bool is not None:
-            values[field] = parsed_bool
 
     raw_value = read("log_level")
     if raw_value is not None:
@@ -478,22 +536,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         if parsed_tz is not None:
             values["timezone"] = parsed_tz
 
-    raw_value = read("sweep_cron")
-    if raw_value is not None:
-        parsed_cron = _parse_cron(errors, raw_value)
-        if parsed_cron is not None:
-            values["sweep_cron"] = parsed_cron
-
-    raw_value = read("quiet_hours")
-    if raw_value is not None:
-        parsed_quiet = _parse_quiet_hours(errors, raw_value)
-        if parsed_quiet is not None:
-            values["quiet_hours"] = parsed_quiet
-
-    raw_value = read("score_keywords")
-    if raw_value is not None:
-        values["score_keywords"] = _parse_csv(raw_value)
-
     raw_value = read("ytdlp_player_client")
     if raw_value is not None:
         parsed_client = _parse_player_client(errors, raw_value)
@@ -518,13 +560,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             problems.append(_format_error(field, str(error["msg"])))
         raise SettingsError("invalid configuration:\n  " + "\n  ".join(problems)) from exc
 
-    if settings.score_review_min > settings.score_auto_accept:
-        raise SettingsError(
-            _format_error(
-                "score_review_min",
-                "must be <= VIBARR_SCORE_AUTO_ACCEPT",
-            )
-        )
+    if problems := cross_field_errors(settings):
+        raise SettingsError(problems[0])
     return settings
 
 
