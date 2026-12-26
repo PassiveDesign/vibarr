@@ -278,6 +278,121 @@ def _videos_to_check(
     return sorted(found)
 
 
+RuleAction = Literal["keep", "reject", "delete"]
+
+
+def _rule_action(row: sqlite3.Row, evaluation: Evaluation, trusted: frozenset[int]) -> RuleAction:
+    """What the rule does with an open or placed video that no human decided."""
+    if evaluation.verdict == "match":
+        return "keep"
+    # Every artist this video was found for must have a complete list.
+    if not evaluation.lidarr_artists | {int(row["artist_id"])} <= trusted:
+        return "keep"
+    if library.is_obtained({"status": row["status"], "path": row["path"]}):
+        return "keep" if evaluation.verdict == "unknown" else "delete"
+    return "reject"
+
+
+@dataclass(frozen=True, slots=True)
+class RuleItem:
+    """One video the rule would act on; ``file`` is relative to the share, never absolute."""
+
+    video_id: str
+    title: str
+    artist_id: int
+    artist: str
+    file: str | None
+    size_bytes: int | None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "video_id": self.video_id,
+            "title": self.title,
+            "artist_id": self.artist_id,
+            "artist": self.artist,
+            "file": self.file,
+            "size_bytes": self.size_bytes,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RulePreview:
+    """What the next complete sync would delete and reject."""
+
+    deletes: tuple[RuleItem, ...]
+    rejects: tuple[RuleItem, ...]
+    files_kept: int
+
+    @property
+    def size_bytes(self) -> int:
+        """The sum of the known sizes of the files to delete."""
+        return sum(item.size_bytes or 0 for item in self.deletes)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "deletes": [item.as_dict() for item in self.deletes],
+            "rejects": [item.as_dict() for item in self.rejects],
+            "files_kept": self.files_kept,
+            "size_bytes": self.size_bytes,
+        }
+
+
+def _share_name(settings: Settings, path: Path) -> str:
+    if storage.is_within(settings.musicvideos_dir, path):
+        try:
+            return path.relative_to(settings.musicvideos_dir).as_posix()
+        except ValueError:  # the share was reached through a symlink
+            return path.name
+    return path.name
+
+
+def preview_rule(settings: Settings, conn: sqlite3.Connection) -> RulePreview:
+    """What :func:`apply_after_sync` would do if every artist's sync were complete.
+
+    Writes nothing.
+    """
+    trusted = frozenset(
+        int(row["id"])
+        for row in conn.execute("SELECT id FROM artist WHERE lidarr_artist_id IS NOT NULL")
+    )
+    rows = conn.execute(
+        "SELECT v.video_id, v.artist_id, v.title, v.status, v.path, v.size_bytes, "
+        "a.name AS artist_name FROM video v JOIN artist a ON a.id = v.artist_id "
+        "WHERE v.status IN ('discovered', 'queued', 'failed', 'downloaded', 'unlinked') "
+        "ORDER BY a.name COLLATE NOCASE, v.title, v.video_id"
+    ).fetchall()
+    evaluator = Evaluator(settings, conn)
+    deletes: list[RuleItem] = []
+    rejects: list[RuleItem] = []
+    files_kept = 0
+    for row in rows:
+        video_id = str(row["video_id"])
+        if human_decided(conn, video_id):
+            continue
+        action = _rule_action(row, evaluator.evaluate(video_id), trusted)
+        if action == "keep":
+            continue
+        path = Path(str(row["path"])) if row["path"] else None
+        # The share may be back at the next sync, so an unavailable one still counts.
+        if (
+            action == "delete"
+            and path is not None
+            and _keep_reason(settings, conn, video_id, path) not in (None, "share_unavailable")
+        ):
+            files_kept += 1
+            continue
+        item = RuleItem(
+            video_id=video_id,
+            title=str(row["title"]),
+            artist_id=int(row["artist_id"]),
+            artist=str(row["artist_name"]),
+            file=_share_name(settings, path) if path is not None else None,
+            size_bytes=int(row["size_bytes"]) if row["size_bytes"] is not None else None,
+        )
+        (deletes if action == "delete" else rejects).append(item)
+    return RulePreview(tuple(deletes), tuple(rejects), files_kept)
+
+
 def _apply_one(
     settings: Settings,
     conn: sqlite3.Connection,
@@ -298,14 +413,10 @@ def _apply_one(
     if str(row["status"]) == "rejected":
         # Deletes nothing, so it does not need a complete track list.
         return _restore(settings, conn, evaluation, video_id, prober)
-    if evaluation.verdict == "match":
+    action = _rule_action(row, evaluation, trusted)
+    if action == "keep":
         return "kept"
-    # Every artist this video was found for must have a complete list in this run.
-    if not evaluation.lidarr_artists | {int(row["artist_id"])} <= trusted:
-        return "kept"
-    if library.is_obtained({"status": row["status"], "path": row["path"]}):
-        if evaluation.verdict == "unknown":
-            return "kept"
+    if action == "delete":
         return "deleted" if _delete(settings, conn, row) else "kept"
     return "rejected" if _reject(conn, video_id, _WAITING) else "kept"
 
