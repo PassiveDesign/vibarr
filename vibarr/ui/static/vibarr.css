@@ -205,3 +205,9 @@ main a { color: var(--accent); }
 /* VIBARR-19: review filters and selection */
 [hidden] { display: none !important; }
 #filter-hint { flex: 1 0 100%; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+label.check { flex-direction: row; align-items: center; gap: 0.5rem; color: var(--text); font-size: 0.85rem; cursor: pointer; }
+label.check input { width: 1.15rem; height: 1.15rem; margin: 0; padding: 0; accent-color: var(--accent); }
+/* Sticky: keep it after the list, and give no ancestor an overflow. */
+.bulk-bar { position: sticky; bottom: 0; z-index: 1; align-items: center; gap: 0.5rem 1rem; margin-top: 1rem; padding: 0.6rem 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }

@@ -8,6 +8,7 @@ password leaves the LAN-only UI open, as documented in plan §0.4.
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import sqlite3
 from collections import Counter
@@ -141,6 +142,26 @@ REVIEW_PAGE_SIZE = 200
 VIDEOS_PAGE_SIZE = 500
 _REVIEW_KEYS = ("class", "artist_id", "page")
 _VIDEOS_KEYS = ("artist_id", "video_id", "album", "track_id", "page")
+_VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+async def selected_ids(request: Request) -> tuple[str, ...]:
+    """Every ticked ``video_id``, without repeats.  At most one review page of them."""
+    body = (await request.body()).decode("utf-8", "replace")
+    values = parse_qs(body, keep_blank_values=True).get("video_id", [])
+    ids = tuple(dict.fromkeys(values))
+    if len(ids) > REVIEW_PAGE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="too many videos selected"
+        )
+    if not all(_VIDEO_ID_RE.fullmatch(video_id) for video_id in ids):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="malformed video id"
+        )
+    return ids
+
+
+SelectedIds = Annotated[tuple[str, ...], Depends(selected_ids)]
 
 PageNumber = Annotated[int, Query(ge=1, le=1_000_000)]
 
@@ -463,24 +484,22 @@ def _approve_all_filter(raw_class: str, raw_artist: str) -> tuple[str | None, in
     return raw_class or None, _id_filter(raw_artist, "artist_id")
 
 
-def _approve_all_page(
+def _approval_page(
     request: Request,
+    context: Mapping[str, object],
     *,
-    class_filter: str | None,
-    artist_id: int | None,
     count: int,
     skipped: tuple[routes_videos.SkippedVideo, ...],
-    token: str | None = None,
+    token: str | None,
     changed: bool = False,
+    status_code: int = 200,
 ) -> HTMLResponse:
     """The confirmation (``token`` set) or the report (``token`` is ``None``)."""
-    conn = get_db(request)
-    artist = str(_artist_row(conn, artist_id)["name"]) if artist_id is not None else ""
-    filters: dict[str, object] = {"class": class_filter, "artist_id": artist_id}
     reasons = Counter(item.reason for item in skipped)
     return templates.TemplateResponse(
         request=request,
         name="approve_all.html",
+        status_code=status_code,
         context={
             "done": token is None,
             "token": token,
@@ -493,12 +512,42 @@ def _approve_all_page(
                 for reason, number in reasons.most_common()
             ],
             "still_pending": any(item.reason != routes_videos.NOT_PENDING for item in skipped),
-            "content_class": class_filter or "",
-            "artist": artist,
-            "keep": _set_params(filters),
-            "review_url": _ui_url("/ui/review", filters),
             "max_per_hour": get_settings(request).max_downloads_per_hour,
+            **context,
         },
+    )
+
+
+def _approve_all_page(
+    request: Request,
+    *,
+    class_filter: str | None,
+    artist_id: int | None,
+    count: int,
+    skipped: tuple[routes_videos.SkippedVideo, ...],
+    token: str | None = None,
+    changed: bool = False,
+) -> HTMLResponse:
+    """The "Approve all" confirmation or report for one review filter."""
+    conn = get_db(request)
+    artist = str(_artist_row(conn, artist_id)["name"]) if artist_id is not None else ""
+    filters: dict[str, object] = {"class": class_filter, "artist_id": artist_id}
+    context: dict[str, object] = {
+        "title": "Approve all",
+        "action": "/ui/review/approve-all",
+        "selection": None,
+        "content_class": class_filter or "",
+        "artist": artist,
+        "keep": _set_params(filters),
+        "review_url": _ui_url("/ui/review", filters),
+    }
+    return _approval_page(
+        request,
+        context,
+        count=count,
+        skipped=skipped,
+        token=token,
+        changed=changed,
     )
 
 
@@ -550,6 +599,81 @@ def approve_all_form(request: Request, form: FormFields) -> Response:
         artist_id=artist,
         count=result.approved,
         skipped=result.skipped,
+    )
+
+
+def _approve_selected_page(
+    request: Request,
+    form: Mapping[str, str],
+    ids: tuple[str, ...],
+    *,
+    count: int = 0,
+    skipped: tuple[routes_videos.SkippedVideo, ...] = (),
+    token: str | None = None,
+    changed: bool = False,
+    status_code: int = 200,
+) -> HTMLResponse:
+    keep = _set_params({key: form.get(key, "") for key in _REVIEW_KEYS})
+    context: dict[str, object] = {
+        "title": "Approve selected",
+        "action": "/ui/review/approve-selected/confirm",
+        "selection": ids,
+        "keep": keep,
+        "review_url": _ui_url("/ui/review", keep),
+    }
+    return _approval_page(
+        request,
+        context,
+        count=count,
+        skipped=skipped,
+        token=token,
+        changed=changed,
+        status_code=status_code,
+    )
+
+
+@router.post(
+    "/review/approve-selected",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_ui_auth)],
+)
+def approve_selected_page(request: Request, form: FormFields, ids: SelectedIds) -> HTMLResponse:
+    """Show how many ticked videos would be approved and skipped.  Changes nothing."""
+    if not ids:
+        return _approve_selected_page(request, form, ids)
+    plan = routes_videos.plan_selected_approval(get_settings(request), get_db(request), ids)
+    return _approve_selected_page(
+        request, form, ids, count=len(plan.ready), skipped=plan.skipped, token=plan.token
+    )
+
+
+@router.post(
+    "/review/approve-selected/confirm",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_ui_auth)],
+)
+def approve_selected_form(request: Request, form: FormFields, ids: SelectedIds) -> HTMLResponse:
+    """Approve exactly the confirmed videos, or ask again when that set has changed."""
+    if not ids:
+        return _approve_selected_page(request, form, ids)
+    settings, conn = get_settings(request), get_db(request)
+    result = routes_videos.approve_selected(
+        settings, conn, ids, token=form.get("token", ""), actor="user"
+    )
+    if result is not None:
+        return _approve_selected_page(
+            request, form, ids, count=result.approved, skipped=result.skipped
+        )
+    plan = routes_videos.plan_selected_approval(settings, conn, ids)
+    return _approve_selected_page(
+        request,
+        form,
+        ids,
+        count=len(plan.ready),
+        skipped=plan.skipped,
+        token=plan.token,
+        changed=True,
+        status_code=status.HTTP_409_CONFLICT,
     )
 
 

@@ -1,19 +1,29 @@
 {% extends "base.html" %}
-{% block title %}Approve all — Vibarr{% endblock %}
+{% block title %}{{ title }} — Vibarr{% endblock %}
 {% block content %}
 {% import "_macros.html" as ui %}
-<h1>{% if done %}Approved {{ count }} video(s){% else %}Approve all{% endif %}</h1>
+{% set empty = selection is not none and not selection %}
+<h1>{% if done and not empty %}Approved {{ count }} video(s){% else %}{{ title }}{% endif %}</h1>
+{% if selection is none %}
 <p class="muted">Filter: artist {{ artist or "all" }}, content class {{ content_class or "all" }}</p>
+{% endif %}
 
 {% if changed %}
 <p class="warn">The queue changed since you confirmed. Nothing was approved; check the new count.</p>
 {% endif %}
 
-{% if not done %}
+{% if empty %}
+<p>No video was selected. Nothing was changed.</p>
+{% elif not done %}
+{% if selection is none %}
 <p>{{ matched }} video(s) match this filter, on all pages. {{ count }} will be approved and {{ skipped|length }} skipped.</p>
+{% else %}
+<p>{{ matched }} video(s) selected. {{ count }} will be approved and {{ skipped|length }} skipped.</p>
+{% endif %}
 {% if count > 0 %}
-<form method="post" action="/ui/review/approve-all">
+<form method="post" action="{{ action }}">
   {{ ui.keep_fields(keep) }}
+  {% for id in selection or () %}<input type="hidden" name="video_id" value="{{ id }}" />{% endfor %}
   <input type="hidden" name="token" value="{{ token }}" />
   <button type="submit" class="primary">Approve {{ count }} video(s)</button>
 </form>

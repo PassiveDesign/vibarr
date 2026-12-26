@@ -98,6 +98,7 @@
     {% endif %}
 
     <div class="actions">
+      <label class="check"><input type="checkbox" name="video_id" value="{{ video.video_id }}" form="bulk-form" aria-label="Select {{ video.title }}" /> Select</label>
       <form method="post" action="/ui/review/{{ video.video_id }}/approve">
         {{ ui.keep_fields(keep) }}
         <button type="submit" class="primary">Approve</button>
@@ -110,6 +111,12 @@
   </li>
   {% endfor %}
 </ul>
+<form id="bulk-form" class="bulk-bar" method="post" action="/ui/review/approve-selected">
+  {{ ui.keep_fields(keep) }}
+  <label id="select-all-label" class="check" hidden><input type="checkbox" id="select-all" /> Select all on this page</label>
+  <span id="selected-count" class="muted" role="status"></span>
+  <button type="submit" id="approve-selected" class="primary">Approve selected</button>
+</form>
 {{ ui.page_links(pager) }}
 {% elif content_class or artist_id %}
 <p class="muted">Nothing pending for this filter.</p>
@@ -121,8 +128,35 @@
     const filter = document.getElementById("review-filter");
     document.getElementById("filter-hint").hidden = false;
     filter.addEventListener("change", () => filter.requestSubmit());
-    // Back can restore a filter that is not the one this list was made for.
-    window.addEventListener("pageshow", () => filter.reset());
+
+    let showCount = () => {};
+    if (document.getElementById("bulk-form")) {
+      const boxes = [...document.querySelectorAll('input[name="video_id"][form="bulk-form"]')];
+      const all = document.getElementById("select-all");
+      const button = document.getElementById("approve-selected");
+      const status = document.getElementById("selected-count");
+      showCount = () => {
+        const count = boxes.filter((box) => box.checked).length;
+        status.textContent = `${count} selected`;
+        button.textContent = `Approve selected (${count})`;
+        button.disabled = count === 0;
+        all.checked = count === boxes.length;
+        all.indeterminate = count > 0 && count < boxes.length;
+      };
+      all.addEventListener("change", () => {
+        for (const box of boxes) box.checked = all.checked;
+        showCount();
+      });
+      for (const box of boxes) box.addEventListener("change", showCount);
+      document.getElementById("select-all-label").hidden = false;
+      showCount();
+    }
+
+    // Back can restore ticks, and a filter that is not the one this list was made for.
+    window.addEventListener("pageshow", () => {
+      filter.reset();
+      showCount();
+    });
   })();
 </script>
 {% endblock %}
