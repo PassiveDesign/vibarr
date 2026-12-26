@@ -50,7 +50,17 @@ from pathlib import Path
 from typing import Final, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
-from vibarr import db, faststart, naming, nfo, reclassify, series, storage, worker
+from vibarr import (
+    db,
+    faststart,
+    naming,
+    nfo,
+    reclassify,
+    series,
+    storage,
+    track_rule,
+    worker,
+)
 from vibarr.adapters.base import HttpJsonTransport
 from vibarr.adapters.imvdb import ImvdbAdapter, ImvdbVideo, entity_id_map
 from vibarr.adapters.ytdlp import (
@@ -1900,6 +1910,7 @@ def _run_claimed_job(
     conn = db.connect(settings.db_path)
     try:
         with job_context(str(job_id)):
+            track_rule.refuse_download(settings, conn, video_id)
             started = conn.execute(
                 "UPDATE video SET status = 'downloading', updated_at = ? WHERE video_id = ? "
                 "AND status NOT IN ('rejected', 'ignored') "

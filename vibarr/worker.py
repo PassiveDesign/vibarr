@@ -230,11 +230,13 @@ def run_download(
     settings: Settings, conn: sqlite3.Connection, payload: Mapping[str, object]
 ) -> None:
     """Download one video (payload ``{"video_id": ...}``) through the M3 engine."""
-    from vibarr import download
+    from vibarr import download, track_rule
 
     video_id = payload.get("video_id")
     if not isinstance(video_id, str) or not video_id:
         raise ValueError("a download job requires a string video_id")
+    if track_rule.refuse_download(settings, conn, video_id):
+        return
     download.download_video(settings, conn, video_id)
 
 

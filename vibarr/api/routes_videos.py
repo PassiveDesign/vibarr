@@ -22,7 +22,7 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from vibarr import db, library, matching, worker
+from vibarr import db, library, matching, track_rule, worker
 from vibarr import download as download_engine
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.api.routes_artists import VIDEO_STATUSES
@@ -146,9 +146,12 @@ def _decide(
     with db.transaction(conn):
         conn.execute(
             "UPDATE video AS v SET decision = ?, status = CASE WHEN v.status = 'downloaded' "
-            f"OR {library.OBTAINED_SQL} THEN v.status ELSE ? END, updated_at = ? "
-            "WHERE v.video_id = ?",
-            (decision, new_status, now, video_id),
+            f"OR {library.OBTAINED_SQL} THEN v.status ELSE ? END, "
+            # A human decision replaces the track-match rule's reason.
+            "error_message = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_message END, "
+            "error_class = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_class END, "
+            "updated_at = ? WHERE v.video_id = ?",
+            (decision, new_status, track_rule.REASON, track_rule.REASON, now, video_id),
         )
         cancelled: dict[str, int] = {}
         if decision == "rejected":
@@ -233,6 +236,7 @@ def relink_video(
     )
     now = _now()
     old_track_ref_id = int(row["track_ref_id"]) if row["track_ref_id"] is not None else None
+    rule_rejected = row["error_class"] == track_rule.REASON
     with db.transaction(conn):
         conn.execute(
             "UPDATE video AS v SET track_ref_id = ?, match_confidence = ?, version_note = ?, "
@@ -246,6 +250,18 @@ def relink_video(
             "WHERE artist_id = ? AND video_id = ?",
             (track_ref_id, now, int(row["artist_id"]), video_id),
         )
+        if rule_rejected:
+            # The link answers the rule's objection; the video goes back to the review queue.
+            conn.execute(
+                "UPDATE video SET status = 'discovered', decision = NULL, error_class = NULL, "
+                "error_message = NULL WHERE video_id = ? AND status = 'rejected'",
+                (video_id,),
+            )
+            conn.execute(
+                "UPDATE candidate SET status = 'pending', decided_at = NULL, decided_by = NULL "
+                "WHERE artist_id = ? AND video_id = ? AND decided_by = 'auto'",
+                (int(row["artist_id"]), video_id),
+            )
         record_event(
             conn,
             kind="video_relinked",

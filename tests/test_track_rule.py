@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from m3_fixtures import connect, m3_settings
+from m3_fixtures import connect, m3_settings, seed_library
 from test_discovery import (
     FakeProber,
     FakeYTMusic,
@@ -21,6 +21,7 @@ from test_discovery import (
 )
 
 from vibarr import discovery, download
+from vibarr.adapters.ytdlp import ProcessOutcome, YtDlpAdapter
 from vibarr.adapters.ytmusic import YtMusicAdapter
 from vibarr.api import routes_videos
 from vibarr.api.app import create_app
@@ -161,4 +162,87 @@ def test_rule_off_discovers_exactly_as_before(tmp_path: Path) -> None:
     assert video["status"] == "discovered"
     assert video["error_class"] is None
     assert video["error_message"] is None
+    conn.close()
+
+
+def test_human_approval_survives_discovery_and_downloads(
+    ruled: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = ruled
+    discover(settings, conn)
+    routes_videos.approve_video(conn, NON_MATCH)
+
+    discover(settings, conn)
+    discover(settings, conn)
+
+    video = videos(conn)[NON_MATCH]
+    assert video["decision"] == "approved"
+    assert (video["error_class"], video["error_message"]) == (None, None)
+    download.sweep(settings, conn)
+    path = videos(conn)[NON_MATCH]["path"]
+    assert path is not None and Path(path).is_file()
+
+
+def test_a_relink_overrides_the_rule_and_survives_discovery(
+    ruled: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = ruled
+    discover(settings, conn)
+
+    routes_videos.relink_video(conn, NON_MATCH, 101)
+
+    video = videos(conn)[NON_MATCH]
+    assert (video["status"], video["decision"], video["track_ref_id"]) == ("discovered", None, 101)
+    assert video["error_class"] is None
+    assert candidates(conn)[NON_MATCH]["status"] == "pending"
+
+    discover(settings, conn)
+
+    assert dict(videos(conn)[NON_MATCH]) == dict(video)
+    _, pending = routes_videos.select_videos(conn, pending_only=True)
+    assert NON_MATCH in {str(row["video_id"]) for row in pending}
+
+
+def test_a_human_reject_replaces_the_rule_reason(
+    ruled: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = ruled
+    discover(settings, conn)
+
+    routes_videos.reject_video(conn, NON_MATCH)
+    discover(settings, conn)
+
+    video = videos(conn)[NON_MATCH]
+    assert video["decision"] == "rejected"
+    assert (video["error_class"], video["error_message"]) == (None, None)
+
+
+def test_a_queued_non_match_is_rejected_when_claimed(tmp_path: Path) -> None:
+    settings = rule_settings(tmp_path)
+    conn = connect(settings)
+    video_id = seed_library(conn, settings, decision="auto", with_track=False)
+
+    def explode(argv: list[str], timeout_s: float) -> ProcessOutcome:
+        if "--version" in argv:
+            return ProcessOutcome(returncode=0, stdout="2026.12.06", stderr="")
+        raise AssertionError("yt-dlp must not run for a refused video")
+
+    adapter = YtDlpAdapter(settings, runner=explode)  # type: ignore[arg-type]
+    report = download.sweep(settings, conn, adapter=adapter)
+
+    assert report.new == 0
+    job = conn.execute("SELECT state FROM job WHERE type = 'download'").fetchone()
+    assert job["state"] == "cancelled"
+    video = videos(conn)[video_id]
+    assert (video["status"], video["error_class"]) == ("rejected", "no_track_match")
+    conn.close()
+
+
+def test_a_matching_video_downloads_with_the_rule_on(tmp_path: Path) -> None:
+    settings = rule_settings(tmp_path)
+    conn = connect(settings)
+    video_id = seed_library(conn, settings, decision="auto")
+    report = download.sweep(settings, conn)
+    assert report.new == 1
+    assert videos(conn)[video_id]["status"] == "downloaded"
     conn.close()

@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Final, Literal
 
-from vibarr import matching
+from vibarr import db, matching, storage
 from vibarr.config import Settings
 
 logger = logging.getLogger("vibarr.track_rule")
@@ -25,6 +28,12 @@ REASON: Final[str] = "no_track_match"
 MESSAGE: Final[str] = "no track Lidarr lists for this artist matches the title and duration"
 
 Verdict = Literal["match", "unknown", "none"]
+
+_WAITING: Final[tuple[str, ...]] = ("discovered", "queued", "failed")
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def relinked(conn: sqlite3.Connection, video_id: str) -> bool:
@@ -113,3 +122,55 @@ class Evaluator:
             ):
                 verdict = "unknown"
         return Evaluation(verdict, None, lidarr_artists)
+
+
+def _reject_candidates(conn: sqlite3.Connection, video_id: str, now: str) -> None:
+    conn.execute(
+        "UPDATE candidate SET status = 'rejected', track_ref_id = NULL, decided_at = ?, "
+        "decided_by = 'auto', updated_at = ? "
+        "WHERE video_id = ? AND COALESCE(decided_by, '') <> 'user'",
+        (now, now, video_id),
+    )
+
+
+def _reject(conn: sqlite3.Connection, video_id: str, statuses: Sequence[str]) -> bool:
+    """Reject a video that has no file; False when its status is not one of ``statuses``."""
+    from vibarr import download
+
+    now = _now()
+    marks = ", ".join("?" for _ in statuses)
+    with db.transaction(conn):
+        cursor = conn.execute(
+            "UPDATE video SET status = 'rejected', decision = 'rejected', track_ref_id = NULL, "
+            "match_confidence = NULL, error_class = ?, error_message = ?, failed_at = NULL, "
+            f"updated_at = ? WHERE video_id = ? AND status IN ({marks})",
+            (REASON, MESSAGE, now, video_id, *statuses),
+        )
+        if cursor.rowcount == 0:
+            return False
+        _reject_candidates(conn, video_id, now)
+        cancelled = download.cancel_refused_download_jobs(conn, video_id, error=MESSAGE)
+        storage.record_event(
+            conn,
+            kind="candidate_rejected",
+            artist_id=None,
+            video_id=video_id,
+            payload={"reason": REASON, "cancelled_jobs": cancelled},
+        )
+    logger.info(
+        "video rejected: no track match",
+        extra={"event": "candidate_rejected", "video_id": video_id, "reason": REASON},
+    )
+    return True
+
+
+def refuse_download(settings: Settings, conn: sqlite3.Connection, video_id: str) -> bool:
+    """Reject a claimed video the rule does not allow; True when it was rejected."""
+    if not settings.require_track_match or human_decided(conn, video_id):
+        return False
+    row = conn.execute("SELECT path FROM video WHERE video_id = ?", (video_id,)).fetchone()
+    if row is None or (row["path"] and Path(str(row["path"])).is_file()):
+        return False
+    if Evaluator(settings, conn).evaluate(video_id).verdict == "match":
+        return False
+    return _reject(conn, video_id, (*_WAITING, "downloading"))
