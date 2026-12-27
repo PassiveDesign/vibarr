@@ -322,7 +322,7 @@ def test_more_ids_than_one_page_are_refused(
     repeated = client.post(PLAN, data={"video_id": [V1, V1]})
     assert "1 video(s) selected." in repeated.text
     page = client.get("/ui/review").text
-    actions = re.findall(r'action="([^"]*)"', page)
+    actions = re.findall(r'\saction="([^"]*)"', page)
     assert [a for a in actions if "reject" in a] == [f"/ui/review/{V1}/reject"]
 
 

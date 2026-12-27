@@ -45,8 +45,53 @@ def conn(client: TestClient) -> Iterator[sqlite3.Connection]:
     connection.close()
 
 
+def _reject_all(text: str) -> tuple[str, str]:
+    """The Reject-all button's ``(href, text)``."""
+    found = re.search(r'<a class="button reject" href="([^"]*)">(Reject all [^<]*)</a>', text)
+    assert found is not None, "no Reject all button"
+    return unescape(found.group(1)), found.group(2)
+
+
 def _links(text: str) -> list[str]:
     return [unescape(href) for href in re.findall(r'href="([^"]*)"', text)]
+
+
+# --- the controls ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("params", "count", "artist", "content_class"),
+    [
+        ({}, 5, "all", "all"),
+        ({"artist_id": "1"}, 4, "Artist One", "all"),
+        ({"class": "official_music_video"}, 2, "all", "official_music_video"),
+        ({"artist_id": "1", "class": "official_lyric"}, 2, "Artist One", "official_lyric"),
+    ],
+)
+def test_reject_all_names_the_same_filter_and_count(
+    client: TestClient, params: dict[str, str], count: int, artist: str, content_class: str
+) -> None:
+    page = client.get("/ui/review", params=params).text
+    href, label = _reject_all(page)
+    suffix = f"{count}{' filtered' if params else ''}…"
+    assert label == f"Reject all {suffix}"
+    assert f">Approve all {suffix}</a>" in page
+    confirmation = client.get(href).text
+    assert f"{count} video(s) match this filter, on all pages. {count} will be" in confirmation
+    assert f"Filter: artist {artist}, content class {content_class}" in confirmation
+    assert "Reject all" not in client.get("/ui/review", params={"class": "live"}).text
+
+
+def test_reject_selected_shares_the_form_and_the_checkboxes(client: TestClient) -> None:
+    page = client.get("/ui/review").text
+    form = re.search(r'<form id="bulk-form".*?</form>', page, re.DOTALL)
+    assert form is not None
+    buttons = re.findall(r"<button([^>]*)>([^<]*)</button>", form.group(0))
+    assert [label for _, label in buttons] == ["Approve selected", "Reject selected"]
+    approve, reject = (attributes for attributes, _ in buttons)
+    assert "formaction" not in approve
+    assert f'formaction="{PLAN}"' in reject
+    assert 'type="submit"' in reject and "disabled" not in reject
 
 
 # --- confirmation ---------------------------------------------------------------------------
@@ -288,6 +333,29 @@ def test_bulk_reject_needs_the_same_origin_and_the_ui_password(tmp_path: Path, u
 
 
 # --- return, undo, log ----------------------------------------------------------------------
+
+
+def test_bulk_reject_returns_to_the_same_filter_and_page(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ui_routes, "REVIEW_PAGE_SIZE", 1)
+    keep = {"class": "official_lyric", "artist_id": "1", "page": "2"}
+    query = "class=official_lyric&artist_id=1&page=2"
+    href, _ = _reject_all(client.get("/ui/review", params=keep).text)
+    assert href == f"{ALL}?{query}"
+
+    stale = client.post(ALL, data={**keep, "token": "0" * 64}, follow_redirects=False)
+    assert stale.headers["location"] == f"{ALL}?{query}&changed=true"
+
+    chosen = client.post(PLAN, data={"video_id": [V2], **keep}).text
+    chosen_done = client.post(
+        CONFIRM, data={"video_id": [V2], "token": _token(chosen), **keep}
+    ).text
+    whole = client.get(href).text
+    whole_done = client.post(ALL, data={"token": _token(whole), **keep}).text
+    assert "Rejected 1 video(s)" in chosen_done and "Rejected 1 video(s)" in whole_done
+    for page in (chosen, chosen_done, whole, whole_done):
+        assert f"/ui/review?{query}" in _links(page)
 
 
 def test_a_bulk_rejected_video_can_be_approved_from_videos(

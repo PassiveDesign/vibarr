@@ -7,6 +7,7 @@
   --accent: #6ea8fe;
   --ok: #4ade80;
   --warn: #fbbf24;
+  --danger: #f87171;
   --border: #2c3037;
 }
 
@@ -143,6 +144,7 @@ table.signals .hard-reject td { color: var(--warn); }
 .actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; }
 .actions form { margin: 0; }
 button.primary { background: var(--ok); color: #0b1220; }
+button.reject { background: transparent; border: 1px solid var(--danger); color: var(--danger); }
 
 table.videos { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 table.videos th, table.videos td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -167,6 +169,8 @@ table.videos a { color: var(--accent); text-decoration: none; }
 
 a.button { display: inline-block; padding: 0.35rem 0.8rem; border: 1px solid var(--border); border-radius: 6px; color: var(--text); text-decoration: none; font-size: 0.85rem; }
 a.button:hover { border-color: var(--accent); color: var(--accent); }
+a.button.reject, a.button.reject:hover { border-color: var(--danger); color: var(--danger); }
+a.button.reject:hover { text-decoration: underline; }
 
 table.grid { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 table.grid th, table.grid td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -211,6 +215,9 @@ label.check input { width: 1.15rem; height: 1.15rem; margin: 0; padding: 0; acce
 /* Sticky: keep it after the list, and give no ancestor an overflow. */
 .bulk-bar { position: sticky; bottom: 0; z-index: 1; align-items: center; gap: 0.5rem 1rem; margin-top: 1rem; padding: 0.6rem 1rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
 html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }
+/* VIBARR-21: Reject stays clear of Approve. */
+.bulk-all { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+.bulk-bar .reject { margin-left: auto; }
 
 .signals-box > summary { display: none; }
 
@@ -252,6 +259,8 @@ html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }
   .settings-form input, .settings-form select { width: 100%; }
 
   .signals-box > summary { display: list-item; }
+  .bulk-bar { row-gap: 1.5rem; }
+  html:has(.bulk-bar) { scroll-padding-bottom: 12rem; }
 }
 
 @media (max-width: 600px) {
@@ -263,8 +272,9 @@ html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }
   .review-card .actions form { flex: 1 1 auto; }
   .review-card .actions button { width: 100%; }
   .class-filter label, .override label { flex: 1 1 100%; }
-  .bulk-bar { padding: 0.4rem 0.75rem; }
+  .bulk-bar { padding: 0.4rem 0.75rem; row-gap: 0.5rem; }
   .bulk-bar button { flex: 1 1 100%; }
+  .bulk-bar .reject { margin: 1rem 0 0; }
 
   /* VIBARR-20: a table row becomes a block, each value beside its column name. */
   table.stack { display: block; min-width: 0; overflow-wrap: anywhere; }

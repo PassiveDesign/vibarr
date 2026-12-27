@@ -193,3 +193,21 @@ def test_rows_stack_only_on_phones() -> None:
     assert "table.videos, table.jobs { min-width: 48rem; }" in before
     assert "table.stack { display: block; min-width: 0;" in phone
     assert "@media" not in phone
+
+
+def test_reject_controls_have_a_readable_label() -> None:
+    css = CSS.read_text(encoding="utf-8")
+    colours = dict(re.findall(r"^  (--[\w-]+): (#[0-9a-f]{6});$", css, re.M))
+    outline = "background: transparent; border: 1px solid var(--danger); color: var(--danger);"
+    assert f"button.reject {{ {outline} }}" in css
+    assert "a.button.reject, a.button.reject:hover { border-color: var(--danger);" in css
+    label = _luminance(colours["--danger"], 1.0)
+    for ground in ("--bg", "--panel"):
+        assert (label + 0.05) / (_luminance(colours[ground], 1.0) + 0.05) >= 4.5
+
+
+def test_reject_stays_clear_of_approve_on_a_phone() -> None:
+    css = CSS.read_text(encoding="utf-8")
+    phone = css.split("@media (max-width: 600px) {")[1]
+    assert ".bulk-bar .reject { margin: 1rem 0 0; }" in phone
+    assert ".bulk-all { display: flex; flex-wrap: wrap; gap: 1.5rem; }" in css
