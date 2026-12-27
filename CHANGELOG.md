@@ -5,6 +5,14 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-27
+
+### Added
+
+- **Review: reject in bulk.** **Reject selected** rejects the ticked videos, and **Reject all** every pending
+  video of the current filter, on all pages. Both ask first and show the count and the filter. Videos that
+  match no track are rejected too. Each one can be approved again from Videos.
+
 ## [0.11.1] — 2026-12-27
 
 ### Fixed
