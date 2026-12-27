@@ -618,3 +618,12 @@ were open, what was decided, and what it costs. The three decisions the brief se
 93. **The review script is inline and optional.** It ships inside the template, so it cannot be missing from
     the image or out of date in a browser cache. Cost: a future Content-Security-Policy needs a hash or nonce
     for it.
+
+---
+
+## Bulk reject (v0.12.0)
+
+94. **Bulk reject ignores the track-match rule.** The rule protects against downloading a wrong video, and a
+    reject downloads nothing. Cost: Reject all can take more videos than Approve all for the same filter.
+95. **A confirmation is tied to its action as well as its videos.** An approve token cannot confirm a reject, or
+    the reverse. Undoing is one video at a time, from Videos.

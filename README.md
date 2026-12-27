@@ -374,7 +374,8 @@ Full runbook, mapping tables, limitations and rollback: [`docs/plex-integration.
 5. **Review.** Approve or reject in `/ui/review`; high-scoring picks show the whole score breakdown so a wrong
    call is visible before anything is downloaded. Filter by artist or content class; **Approve all** approves
    everything in the current filter after a confirmation. Tick several cards and use **Approve selected** to
-   approve just those on the page.
+   approve just those on the page. **Reject all** and **Reject selected** work the same way and take every
+   video in the set, matched to a track or not; approve one again from **/ui/videos**.
 6. **Fix problems.** Open **/ui/problems**: failed downloads are listed with their error class, message, failed-at
    and failure count, and can be **Retried** or **Ignored**. Ignored videos are listed under
    `/ui/problems?view=ignored` and returned with **Unignore**. A failed download is no longer retried by any
