@@ -5,6 +5,15 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.1] — 2026-12-27
+
+### Fixed
+
+- **Approve buttons are readable.** The label was green on blue; it is now dark on green.
+- **Tables on a phone.** At 600 px and narrower, each row on the videos, problems, jobs, dry-run and library
+  artist pages is stacked, with every value beside its name and all buttons in view. Wider screens keep
+  the table.
+
 ## [0.11.0] — 2026-12-27
 
 ### Added
