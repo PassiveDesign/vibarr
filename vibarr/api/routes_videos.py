@@ -14,6 +14,8 @@ job under the atomic rule (plan §M2.4 / ASSUMPTIONS #27).
 Bulk approval (:func:`plan_bulk_approval`, :func:`approve_pending`) approves every pending video
 of a review filter as single Approve does, but leaves those the track-match rule would refuse.
 :func:`plan_selected_approval` and :func:`approve_selected` do the same for an exact list of ids.
+Bulk rejection (:func:`plan_bulk_rejection`, :func:`plan_selected_rejection`) takes every pending
+video of the set: the track-match rule is no reason to keep one.
 """
 
 from __future__ import annotations
@@ -336,16 +338,16 @@ def approve_pending(
     )
 
 
-def plan_selected_approval(
-    settings: Settings, conn: sqlite3.Connection, video_ids: Sequence[str]
-) -> BulkApprovalPlan:
-    """The given videos, split into ready and skipped.  Writes nothing.
+def _requested_videos(
+    conn: sqlite3.Connection, video_ids: Sequence[str]
+) -> tuple[list[sqlite3.Row], tuple[SkippedVideo, ...]]:
+    """The given videos: those still pending, and those that are not.
 
-    An unknown id is refused.  No ids give an empty plan, never the whole queue.
+    An unknown id is refused.  No ids give nothing, never the whole queue.
     """
     wanted = tuple(dict.fromkeys(video_ids))
     if not wanted:
-        return BulkApprovalPlan((), ())
+        return [], ()
     marks = ", ".join("?" for _ in wanted)
     rows = conn.execute(
         f"{_VIDEO_SELECT} WHERE v.video_id IN ({marks}) ORDER BY v.video_id", wanted
@@ -359,6 +361,17 @@ def plan_selected_approval(
             pending.append(row)
         else:
             gone.append(_skipped(row, NOT_PENDING))
+    return pending, tuple(gone)
+
+
+def plan_selected_approval(
+    settings: Settings, conn: sqlite3.Connection, video_ids: Sequence[str]
+) -> BulkApprovalPlan:
+    """The given videos, split into ready and skipped.  Writes nothing.
+
+    An unknown id is refused.  No ids give an empty plan, never the whole queue.
+    """
+    pending, gone = _requested_videos(conn, video_ids)
     plan = _split_pending(settings, conn, pending)
     return BulkApprovalPlan(plan.ready, (*plan.skipped, *gone))
 
@@ -378,6 +391,29 @@ def approve_selected(
     return _approve_plan(conn, plan, actor=actor, scope={"selected": plan.matched})
 
 
+def _decide_pending(
+    conn: sqlite3.Connection, rows: Sequence[sqlite3.Row], *, decision: str, actor: str
+) -> tuple[int, tuple[SkippedVideo, ...]]:
+    """Decide the rows one transaction each: how many, and those that were decided meanwhile."""
+    decided = 0
+    gone: list[SkippedVideo] = []
+    for row in rows:
+        with db.transaction(conn):
+            # Read under the write lock: another tab may have decided or ignored it.
+            current = conn.execute(
+                f"{_VIDEO_SELECT} WHERE v.video_id = ? AND v.status = 'discovered' "
+                "AND v.decision IS NULL",
+                (str(row["video_id"]),),
+            ).fetchone()
+            if current is not None:
+                _apply_decision(conn, current, decision=decision, actor=actor)
+        if current is None:
+            gone.append(_skipped(row, NOT_PENDING))
+        else:
+            decided += 1
+    return decided, tuple(gone)
+
+
 def _approve_plan(
     conn: sqlite3.Connection,
     plan: BulkApprovalPlan,
@@ -386,22 +422,8 @@ def _approve_plan(
     scope: Mapping[str, object],
 ) -> BulkApprovalResult:
     """Approve the plan's ready videos one transaction each; ``scope`` goes to the log."""
-    approved = 0
-    skipped = list(plan.skipped)
-    for row in plan.ready:
-        with db.transaction(conn):
-            # Read under the write lock: another tab may have rejected or ignored it.
-            current = conn.execute(
-                f"{_VIDEO_SELECT} WHERE v.video_id = ? AND v.status = 'discovered' "
-                "AND v.decision IS NULL",
-                (str(row["video_id"]),),
-            ).fetchone()
-            if current is not None:
-                _apply_decision(conn, current, decision="approved", actor=actor)
-        if current is None:
-            skipped.append(_skipped(row, NOT_PENDING))
-        else:
-            approved += 1
+    approved, gone = _decide_pending(conn, plan.ready, decision="approved", actor=actor)
+    skipped = (*plan.skipped, *gone)
     logger.info(
         "bulk approval finished",
         extra={
@@ -413,6 +435,98 @@ def _approve_plan(
         },
     )
     return BulkApprovalResult(approved, tuple(skipped))
+
+
+@dataclass(frozen=True, slots=True)
+class BulkRejectionPlan:
+    """What a bulk reject would do now: the dry run behind the confirmation."""
+
+    ready: tuple[sqlite3.Row, ...]
+    skipped: tuple[SkippedVideo, ...] = ()
+
+    @property
+    def matched(self) -> int:
+        return len(self.ready) + len(self.skipped)
+
+    @property
+    def token(self) -> str:
+        """Identifies the videos and the action: an approve token never confirms a reject."""
+        ids = sorted(str(row["video_id"]) for row in self.ready)
+        return hashlib.sha256("\n".join(["reject", *ids]).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class BulkRejectionResult:
+    """What one bulk reject did."""
+
+    rejected: int
+    skipped: tuple[SkippedVideo, ...]
+
+
+def plan_bulk_rejection(
+    conn: sqlite3.Connection, *, class_filter: str | None = None, artist_id: int | None = None
+) -> BulkRejectionPlan:
+    """Every pending video of the filter.  Writes nothing."""
+    _, rows = select_pending(conn, class_filter=class_filter, artist_id=artist_id, limit=-1)
+    return BulkRejectionPlan(tuple(rows))
+
+
+def plan_selected_rejection(
+    conn: sqlite3.Connection, video_ids: Sequence[str]
+) -> BulkRejectionPlan:
+    """The given videos that are still pending, and those that are not.  Writes nothing."""
+    pending, gone = _requested_videos(conn, video_ids)
+    return BulkRejectionPlan(tuple(pending), gone)
+
+
+def reject_pending(
+    conn: sqlite3.Connection,
+    *,
+    token: str,
+    class_filter: str | None = None,
+    artist_id: int | None = None,
+    actor: str = "user",
+) -> BulkRejectionResult | None:
+    """Reject the confirmed videos; ``None`` when the set changed and nothing was rejected."""
+    plan = plan_bulk_rejection(conn, class_filter=class_filter, artist_id=artist_id)
+    if token != plan.token:
+        return None
+    return _reject_plan(
+        conn, plan, actor=actor, scope={"artist_id": artist_id, "content_class": class_filter}
+    )
+
+
+def reject_selected(
+    conn: sqlite3.Connection, video_ids: Sequence[str], *, token: str, actor: str = "user"
+) -> BulkRejectionResult | None:
+    """Reject the confirmed selection; ``None`` when it changed and nothing was rejected."""
+    plan = plan_selected_rejection(conn, video_ids)
+    if token != plan.token:
+        return None
+    return _reject_plan(conn, plan, actor=actor, scope={"selected": plan.matched})
+
+
+def _reject_plan(
+    conn: sqlite3.Connection,
+    plan: BulkRejectionPlan,
+    *,
+    actor: str,
+    scope: Mapping[str, object],
+) -> BulkRejectionResult:
+    """Reject the plan's ready videos exactly as single Reject does; ``scope`` is logged."""
+    rejected, gone = _decide_pending(conn, plan.ready, decision="rejected", actor=actor)
+    skipped = (*plan.skipped, *gone)
+    logger.info(
+        "bulk rejection finished",
+        extra={
+            "event": "bulk_rejected",
+            "actor": actor,
+            "rejected": rejected,
+            "skipped": len(skipped),
+            **scope,
+        },
+    )
+    return BulkRejectionResult(rejected, skipped)
 
 
 def check_bulk_filter(
