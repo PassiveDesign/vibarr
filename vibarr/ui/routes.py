@@ -469,6 +469,7 @@ def review_page(
             "artist_id": artist,
             "auto_accept": get_settings(request).score_auto_accept,
             "approve_all_url": _ui_url("/ui/review/approve-all", filters),
+            "reject_all_url": _ui_url("/ui/review/reject-all", {**filters, "page": number}),
             "filtered": bool(_set_params(filters)),
             "pager": _pager("/ui/review", filters, number, last),
             "keep": _set_params({**filters, "page": number}),
@@ -476,8 +477,8 @@ def review_page(
     )
 
 
-def _approve_all_filter(raw_class: str, raw_artist: str) -> tuple[str | None, int | None]:
-    """The filter to approve.  A bad value is refused: it must never widen to "everything"."""
+def _bulk_filter(raw_class: str, raw_artist: str) -> tuple[str | None, int | None]:
+    """The filter to decide on.  A bad value is refused: it must never widen to "everything"."""
     if raw_class and raw_class not in content.CLASSES:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="unknown content class"
@@ -562,7 +563,7 @@ def approve_all_page(
     changed: bool = False,
 ) -> HTMLResponse:
     """Show how many videos "Approve all" would approve and skip.  Changes nothing."""
-    class_filter, artist = _approve_all_filter(content_class, artist_id)
+    class_filter, artist = _bulk_filter(content_class, artist_id)
     plan = routes_videos.plan_bulk_approval(
         get_settings(request), get_db(request), class_filter=class_filter, artist_id=artist
     )
@@ -580,7 +581,7 @@ def approve_all_page(
 @router.post("/review/approve-all", dependencies=[Depends(require_ui_auth)])
 def approve_all_form(request: Request, form: FormFields) -> Response:
     """Approve exactly the confirmed videos, or ask again when that set has changed."""
-    class_filter, artist = _approve_all_filter(form.get("class", ""), form.get("artist_id", ""))
+    class_filter, artist = _bulk_filter(form.get("class", ""), form.get("artist_id", ""))
     result = routes_videos.approve_pending(
         get_settings(request),
         get_db(request),
@@ -670,6 +671,137 @@ def approve_selected_form(request: Request, form: FormFields, ids: SelectedIds) 
         request,
         form,
         ids,
+        count=len(plan.ready),
+        skipped=plan.skipped,
+        token=plan.token,
+        changed=True,
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
+def _rejection_context(
+    request: Request, form: Mapping[str, str], selection: tuple[str, ...] | None
+) -> dict[str, object]:
+    """The filter a bulk reject names and returns to.  Refuses a bad one before any write."""
+    class_filter, artist_id = _bulk_filter(form.get("class", ""), form.get("artist_id", ""))
+    artist = str(_artist_row(get_db(request), artist_id)["name"]) if artist_id is not None else ""
+    keep = _set_params({key: form.get(key, "") for key in _REVIEW_KEYS})
+    everything = selection is None
+    return {
+        "title": "Reject all" if everything else "Reject selected",
+        "action": f"/ui/review/{'reject-all' if everything else 'reject-selected/confirm'}",
+        "selection": selection,
+        "content_class": class_filter or "",
+        "artist": artist,
+        "keep": keep,
+        "review_url": _ui_url("/ui/review", keep),
+        "videos_url": _ui_url("/ui/videos", {"artist_id": artist_id}),
+    }
+
+
+def _rejection_page(
+    request: Request,
+    context: Mapping[str, object],
+    *,
+    count: int = 0,
+    skipped: tuple[routes_videos.SkippedVideo, ...] = (),
+    token: str | None = None,
+    changed: bool = False,
+    status_code: int = 200,
+) -> HTMLResponse:
+    """The confirmation (``token`` set) or the report (``token`` is ``None``)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="reject_bulk.html",
+        status_code=status_code,
+        context={
+            "done": token is None,
+            "token": token,
+            "changed": changed,
+            "count": count,
+            "matched": count + len(skipped),
+            "skipped": skipped,
+            **context,
+        },
+    )
+
+
+@router.get(
+    "/review/reject-all", response_class=HTMLResponse, dependencies=[Depends(require_ui_auth)]
+)
+def reject_all_page(
+    request: Request,
+    content_class: str = Query(default="", alias="class"),
+    artist_id: str = "",
+    page: PageNumber = 1,
+    changed: bool = False,
+) -> HTMLResponse:
+    """Show how many videos "Reject all" would reject.  Changes nothing."""
+    form = {"class": content_class, "artist_id": artist_id, "page": str(page)}
+    context = _rejection_context(request, form, None)
+    class_filter, artist = _bulk_filter(content_class, artist_id)
+    plan = routes_videos.plan_bulk_rejection(
+        get_db(request), class_filter=class_filter, artist_id=artist
+    )
+    return _rejection_page(
+        request, context, count=len(plan.ready), token=plan.token, changed=changed
+    )
+
+
+@router.post("/review/reject-all", dependencies=[Depends(require_ui_auth)])
+def reject_all_form(request: Request, form: FormFields) -> Response:
+    """Reject exactly the confirmed videos, or ask again when that set has changed."""
+    context = _rejection_context(request, form, None)
+    class_filter, artist = _bulk_filter(form.get("class", ""), form.get("artist_id", ""))
+    result = routes_videos.reject_pending(
+        get_db(request),
+        token=form.get("token", ""),
+        class_filter=class_filter,
+        artist_id=artist,
+        actor="user",
+    )
+    if result is None:
+        again = {key: form.get(key, "") for key in _REVIEW_KEYS} | {"changed": "true"}
+        return RedirectResponse(
+            url=_ui_url("/ui/review/reject-all", again), status_code=status.HTTP_303_SEE_OTHER
+        )
+    return _rejection_page(request, context, count=result.rejected, skipped=result.skipped)
+
+
+@router.post(
+    "/review/reject-selected",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_ui_auth)],
+)
+def reject_selected_page(request: Request, form: FormFields, ids: SelectedIds) -> HTMLResponse:
+    """Show how many ticked videos would be rejected.  Changes nothing."""
+    context = _rejection_context(request, form, ids)
+    if not ids:
+        return _rejection_page(request, context)
+    plan = routes_videos.plan_selected_rejection(get_db(request), ids)
+    return _rejection_page(
+        request, context, count=len(plan.ready), skipped=plan.skipped, token=plan.token
+    )
+
+
+@router.post(
+    "/review/reject-selected/confirm",
+    response_class=HTMLResponse,
+    dependencies=[Depends(require_ui_auth)],
+)
+def reject_selected_form(request: Request, form: FormFields, ids: SelectedIds) -> HTMLResponse:
+    """Reject exactly the confirmed videos, or ask again when that set has changed."""
+    context = _rejection_context(request, form, ids)
+    if not ids:
+        return _rejection_page(request, context)
+    conn = get_db(request)
+    result = routes_videos.reject_selected(conn, ids, token=form.get("token", ""), actor="user")
+    if result is not None:
+        return _rejection_page(request, context, count=result.rejected, skipped=result.skipped)
+    plan = routes_videos.plan_selected_rejection(conn, ids)
+    return _rejection_page(
+        request,
+        context,
         count=len(plan.ready),
         skipped=plan.skipped,
         token=plan.token,

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} — Vibarr{% endblock %}
+{% block content %}
+{% import "_macros.html" as ui %}
+{% set empty = selection is not none and not selection %}
+<h1>{% if done and not empty %}Rejected {{ count }} video(s){% else %}{{ title }}{% endif %}</h1>
+<p class="muted">Filter: artist {{ artist or "all" }}, content class {{ content_class or "all" }}</p>
+
+{% if changed %}
+<p class="warn">The queue changed since you confirmed. Nothing was rejected; check the new count.</p>
+{% endif %}
+
+{% if empty %}
+<p>No video was selected. Nothing was changed.</p>
+{% else %}
+{% if not done %}
+{% if selection is none %}
+<p>{{ matched }} video(s) match this filter, on all pages. {{ count }} will be rejected.</p>
+{% else %}
+<p>{{ matched }} video(s) selected. {{ count }} will be rejected and {{ skipped|length }} skipped.</p>
+{% endif %}
+{% endif %}
+<p>Rejected videos leave the review queue and are not downloaded. Each one can be approved again from <a href="{{ videos_url }}">Videos</a>.</p>
+{% if not done and count > 0 %}
+<form method="post" action="{{ action }}">
+  {{ ui.keep_fields(keep) }}
+  {% for id in selection or () %}<input type="hidden" name="video_id" value="{{ id }}" />{% endfor %}
+  <input type="hidden" name="token" value="{{ token }}" />
+  <button type="submit" class="reject">Reject {{ count }} video(s)</button>
+</form>
+{% endif %}
+{% endif %}
+
+{% if skipped %}
+<h2>Skipped</h2>
+<p>{{ skipped|length }} × it left the review queue before it could be rejected</p>
+<ul>
+  {% for item in skipped %}
+  <li>{{ ui.video_link(item.video_id, item.title) }} — {{ ui.artist_link(item.artist_id, item.artist) }}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<p class="tap"><a href="{{ review_url }}">Back to the review queue</a></p>
+{% endblock %}
