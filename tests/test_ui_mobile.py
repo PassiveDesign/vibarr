@@ -133,3 +133,28 @@ def test_the_score_breakdown_can_be_folded(client: TestClient, conn: sqlite3.Con
         r'<table class="signals">',
         page,
     )
+
+
+def _luminance(colour: str, brightness: float) -> float:
+    total = 0.0
+    for start, weight in ((1, 0.2126), (3, 0.7152), (5, 0.0722)):
+        channel = min(int(colour[start : start + 2], 16) * brightness / 255, 1.0)
+        linear = channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+        total += weight * linear
+    return total
+
+
+def test_primary_buttons_have_a_readable_label() -> None:
+    css = CSS.read_text(encoding="utf-8")
+    rule = re.search(
+        r"^button\.primary \{ background: var\((--[\w-]+)\); color: (#[0-9a-f]{6}); \}$", css, re.M
+    )
+    assert rule is not None
+    fill = re.search(rf"^  {rule.group(1)}: (#[0-9a-f]{{6}});$", css, re.M)
+    assert fill is not None
+    assert "button:hover { filter: brightness(1.1); }" in css
+    for brightness in (1.0, 1.1):
+        light = _luminance(fill.group(1), brightness)
+        dark = _luminance(rule.group(2), brightness)
+        assert (light + 0.05) / (dark + 0.05) >= 4.5
+    assert "button:disabled { opacity: 0.5;" in css
