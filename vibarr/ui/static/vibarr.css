@@ -265,4 +265,21 @@ html:has(.bulk-bar) { scroll-padding-bottom: 8rem; }
   .class-filter label, .override label { flex: 1 1 100%; }
   .bulk-bar { padding: 0.4rem 0.75rem; }
   .bulk-bar button { flex: 1 1 100%; }
+
+  /* VIBARR-20: a table row becomes a block, each value beside its column name. */
+  table.stack { display: block; min-width: 0; overflow-wrap: anywhere; }
+  table.stack thead { display: none; }
+  table.stack tbody { display: block; }
+  table.stack tr { display: block; padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
+  table.stack td { display: block; position: relative; padding: 0; border-bottom: 0; }
+  table.stack td[data-label] { min-height: 1.75rem; padding: 0.25rem 0 0.25rem 7.25rem; }
+  table.stack td[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 0.35rem; width: 6.75rem; color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  table.stack td:empty::after { content: "—"; }
+  table.stack .num { text-align: left; }
+  table.stack .thumb { display: block; margin-bottom: 0.35rem; }
+  table.stack .actions, table.stack .relink { margin-top: 0; }
+  table.stack .inline { display: inline-flex; margin: 0 0.35rem 0.35rem 0; }
+  table.stack .relink select { flex: 1 1 0; min-width: 0; max-width: none; }
+  /* The dropdown needs the whole row, so this one label sits above its value. */
+  table.stack td[data-label="link to track"] { padding: 1.5rem 0 0.25rem; }
 }

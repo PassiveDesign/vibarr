@@ -12,7 +12,7 @@
 
   {% if videos %}
     <div class="table-scroll" role="region" aria-label="Dry run" tabindex="0">
-    <table class="grid dryrun">
+    <table class="grid dryrun stack">
       <thead>
         <tr>
           <th>Video</th>
@@ -24,12 +24,12 @@
       <tbody>
         {% for video in videos %}
           <tr>
-            <td>
+            <td data-label="Video">
               <code>{{ ui.video_link(video.video_id, video.video_id) }}</code><br />
               <span class="muted">{{ ui.artist_link(video.artist_id, video.artist) }}</span>
             </td>
-            <td>{{ video.song_title }}<br /><span class="muted">{{ video.content_type }}</span></td>
-            <td>
+            <td data-label="Song">{{ video.song_title }}<br /><span class="muted">{{ video.content_type }}</span></td>
+            <td data-label="Track match">
               {% if video.track_match %}
                 {{ ui.track_link(video.artist_id, video.track_ref_id, video.track_title) }}
               {% else %}
@@ -38,7 +38,7 @@
             </td>
             {% for mode in modes %}
               {% set plan = video.plans[mode] %}
-              <td>
+              <td data-label="{{ mode }}">
                 {% if plan.unlinked and plan.fallback_reason %}
                   <span class="muted">falls back to global ({{ plan.fallback_reason }})</span
                   ><br />

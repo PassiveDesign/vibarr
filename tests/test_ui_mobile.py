@@ -158,3 +158,38 @@ def test_primary_buttons_have_a_readable_label() -> None:
         dark = _luminance(rule.group(2), brightness)
         assert (light + 0.05) / (dark + 0.05) >= 4.5
     assert "button:disabled { opacity: 0.5;" in css
+
+
+def test_stacked_rows_name_every_value(client: TestClient, conn: sqlite3.Connection) -> None:
+    _video(conn, "bbbbbbbbbb1", 1, "Artist One - Broken Song", 200, None, status="failed")
+    _video(conn, "bbbbbbbbbb2", 1, "Artist One - Ignored Song", 200, None, status="ignored")
+    conn.execute("UPDATE video SET decision = 'approved' WHERE video_id = ?", (V1,))
+    _job(conn, 11, f'{{"video_id": "{V1}"}}')
+    for url in (
+        "/ui/videos",
+        "/ui/jobs",
+        "/ui/problems",
+        "/ui/problems?view=ignored",
+        "/ui/dryrun",
+        "/ui/library/1",
+    ):
+        table = re.search(r'<table class="[^"]* stack">(.*?)</table>', client.get(url).text, re.S)
+        assert table is not None, url
+        head, body = table.group(1).split("</thead>")
+        names = re.findall(r"<th(?: [^>]*)?>(.*?)</th>", head)
+        rows = body.split("<tr")[1:]
+        assert names and rows, url
+        for row in rows:
+            labels = [
+                "".join(re.findall(r'data-label="([^"]*)"', cell))
+                for cell in re.findall(r"<td([^>]*)>", row)
+            ]
+            assert labels == names, url
+
+
+def test_rows_stack_only_on_phones() -> None:
+    before, phone = CSS.read_text(encoding="utf-8").split("@media (max-width: 600px) {")
+    assert "table.stack" not in before
+    assert "table.videos, table.jobs { min-width: 48rem; }" in before
+    assert "table.stack { display: block; min-width: 0;" in phone
+    assert "@media" not in phone

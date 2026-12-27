@@ -14,7 +14,7 @@
 
 {% if videos %}
 <div class="table-scroll" role="region" aria-label="Videos" tabindex="0">
-<table class="videos">
+<table class="videos stack">
   <thead>
     <tr>
       <th></th>
@@ -34,16 +34,16 @@
         <img class="thumb small" src="{{ v.thumb_url }}" alt="" loading="lazy" />
         {% endif %}
       </td>
-      <td>
+      <td data-label="title">
         {{ ui.video_link(v.video_id, v.song_title or v.title) }}
         <small>{{ ui.youtube_link(v.video_id) }}</small>
         {% if v.content_class %}<span class="chip chip-{{ v.content_class }}">{{ v.content_class }}</span>{% endif %}
       </td>
-      <td>{% if v.album %}{{ ui.album_link(artist.id, v.album) }}{% else %}—{% endif %}</td>
-      <td>{{ v.year or "—" }}</td>
-      <td>{% if v.duration_s %}{{ v.duration_s }}s{% else %}—{% endif %}</td>
-      <td>{{ v.content_type }}</td>
-      <td>
+      <td data-label="album">{% if v.album %}{{ ui.album_link(artist.id, v.album) }}{% else %}—{% endif %}</td>
+      <td data-label="year">{{ v.year or "—" }}</td>
+      <td data-label="duration">{% if v.duration_s %}{{ v.duration_s }}s{% else %}—{% endif %}</td>
+      <td data-label="type">{{ v.content_type }}</td>
+      <td data-label="state">
         {% if v.obtained %}
           <span class="status on">Obtained</span>
           <div class="muted">

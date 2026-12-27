@@ -30,7 +30,7 @@
 
 {% if videos %}
 <div class="table-scroll" role="region" aria-label="Problem videos" tabindex="0">
-<table class="videos">
+<table class="videos stack">
   <thead>
     <tr>
       {% if view == "failed" %}<th></th>{% endif %}
@@ -57,26 +57,26 @@
         {% endif %}
       </td>
       {% endif %}
-      <td>
+      <td data-label="title">
         {{ ui.video_link(v.video_id, v.song_title or v.title) }}
         <small>{{ ui.youtube_link(v.video_id) }} · {{ ui.video_jobs_link(v.video_id) }}</small>
       </td>
-      <td>
+      <td data-label="artist / album">
         {{ ui.artist_link(v.artist_id, v.artist) }}
         <div class="muted">{% if v.album %}{{ ui.album_link(v.artist_id, v.album) }}{% else %}—{% endif %}</div>
       </td>
       {% if view == "failed" %}
-      <td>
+      <td data-label="error">
         <span class="status off">{{ v.error_class or "unknown" }}</span>
         <div class="muted">{{ v.error_message or "" }}</div>
       </td>
-      <td>{{ v.failed_at or "—" }}</td>
-      <td class="num">{{ v.failure_count }}</td>
+      <td data-label="failed">{{ v.failed_at or "—" }}</td>
+      <td class="num" data-label="count">{{ v.failure_count }}</td>
       {% else %}
-      <td><span class="status off">{{ v.error_class or "unknown" }}</span></td>
-      <td>{{ v.ignored_at or "—" }}</td>
+      <td data-label="error class"><span class="status off">{{ v.error_class or "unknown" }}</span></td>
+      <td data-label="ignored">{{ v.ignored_at or "—" }}</td>
       {% endif %}
-      <td>
+      <td data-label="actions">
         <div class="actions">
           <form method="post" action="/ui/problems/{{ v.video_id }}/retry">
             <input type="hidden" name="view" value="{{ view }}" />

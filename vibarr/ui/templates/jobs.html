@@ -37,7 +37,7 @@
 
 {% if jobs %}
 <div class="table-scroll" role="region" aria-label="Download jobs" tabindex="0">
-<table class="jobs">
+<table class="jobs stack">
   <thead>
     <tr>
       <th class="num">id</th>
@@ -52,8 +52,8 @@
   <tbody>
     {% for job in jobs %}
     <tr id="job-{{ job.id }}">
-      <td class="num">{{ ui.job_link(job.id) }}</td>
-      <td>
+      <td class="num" data-label="id">{{ ui.job_link(job.id) }}</td>
+      <td data-label="video">
         {% if job.payload.video_id %}
           {% set info = job_videos.get(job.payload.video_id) %}
           {{ ui.video_link(job.payload.video_id, info.title if info else job.payload.video_id) }}
@@ -63,11 +63,11 @@
           <span class="muted">—</span>
         {% endif %}
       </td>
-      <td><span class="status">{{ job.state }}</span></td>
-      <td class="num">{{ job.attempts }}/{{ job.max_attempts }}</td>
-      <td>{{ job.next_attempt_at or '—' }}</td>
-      <td class="muted">{{ job.error or '' }}</td>
-      <td>
+      <td data-label="state"><span class="status">{{ job.state }}</span></td>
+      <td class="num" data-label="attempts">{{ job.attempts }}/{{ job.max_attempts }}</td>
+      <td data-label="next attempt">{{ job.next_attempt_at or '—' }}</td>
+      <td class="muted" data-label="error">{{ job.error or '' }}</td>
+      <td{% if job.state in ('queued', 'running', 'failed', 'dead') %} data-label="actions"{% endif %}>
         {% if job.state in ('failed', 'dead') %}
         <form method="post" action="/ui/jobs/{{ job.id }}/retry" class="inline">
           <button type="submit" class="small">Retry</button>

@@ -20,7 +20,7 @@
 
 {% if videos %}
 <div class="table-scroll" role="region" aria-label="Videos" tabindex="0">
-<table class="videos">
+<table class="videos stack">
   <thead>
     <tr>
       <th></th>
@@ -41,18 +41,18 @@
         <img class="thumb small" src="{{ video.thumb_url }}" alt="" loading="lazy" />
         {% endif %}
       </td>
-      <td>
+      <td data-label="title">
         {{ ui.video_link(video.video_id, video.title) }}
         {% if video.content_class %}<span class="chip chip-{{ video.content_class }}">{{ video.content_class }}</span>{% endif %}
         <div class="muted">{{ ui.youtube_link(video.video_id, video.video_id) }}</div>
       </td>
-      <td>{{ ui.artist_link(video.artist_id, video.artist) }}</td>
-      <td><span class="status">{{ video.status }}</span></td>
-      <td class="num">{{ video.score if video.score is not none else '—' }}</td>
-      <td>{{ video.decision or 'pending' }}
+      <td data-label="artist">{{ ui.artist_link(video.artist_id, video.artist) }}</td>
+      <td data-label="status"><span class="status">{{ video.status }}</span></td>
+      <td class="num" data-label="score">{{ video.score if video.score is not none else '—' }}</td>
+      <td data-label="decision">{{ video.decision or 'pending' }}
         {% if video.error_class == 'no_track_match' %}<div class="muted" title="{{ video.error_message }}">no_track_match</div>{% endif %}
       </td>
-      <td>
+      <td data-label="track">
         {% if video.track_ref_id %}
           {{ ui.track_link(video.artist_id, video.track_ref_id, video.track_title) }}
           {% if video.match_confidence is not none %}
@@ -62,7 +62,7 @@
           <span class="warn">unlinked</span>
         {% endif %}
       </td>
-      <td>
+      <td data-label="link to track">
         {% set tracks = tracks_by_artist.get(video.artist_id, []) %}
         {% if tracks %}
         <form method="post" action="/ui/videos/{{ video.video_id }}/relink" class="relink">
