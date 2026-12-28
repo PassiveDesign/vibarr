@@ -5,6 +5,15 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-28
+
+### Added
+
+- **Delete one video.** `POST /api/videos/{id}/delete` and the MCP tool `delete_video` remove a downloaded video
+  and its sidecar files from the music-videos share and ask Plex to rescan at once. The video is never fetched
+  again unless you approve it. The agent tool shows the files first and needs a confirmation. Videos placed
+  beside a track, or whose file another video uses, are refused.
+
 ## [0.12.0] — 2026-12-27
 
 ### Added
