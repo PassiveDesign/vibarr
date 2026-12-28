@@ -80,6 +80,7 @@ anyio.run(main)
 | `resume_queue` | start them again | no |
 | `approve_all_pending` | approve every video in the review queue that matches a filter | yes |
 | `relink_video` | link a video to another track; a placed file may move | yes |
+| `delete_video` | delete one downloaded video and its sidecar files; it is not downloaded again unless you approve it | yes |
 | `sync` | sync one artist, or everything; this can delete files while the track-match rule is on | yes |
 | `update_settings` | change settings | only for changes that can delete files |
 
@@ -101,7 +102,7 @@ approve_all_pending {"content_class": "official_music_video", "artist_id": null,
 If the set of videos changed in between, nothing is done and you get a new preview.
 
 **The `confirm` value proves the agent saw the preview, not that a person agreed.** If you want to agree
-yourself, keep your client's own approval prompts on for the four tools that can ask for confirmation.
+yourself, keep your client's own approval prompts on for the five tools that can ask for confirmation.
 
 ## Safety
 
@@ -109,7 +110,8 @@ yourself, keep your client's own approval prompts on for the four tools that can
 - Video titles and channel names come from YouTube. They are untrusted text.
 - Changes are written to the event log with the actor `mcp`, except channel additions, which only appear in
   the application log (`mcp_tool`). A confirmed `sync` is recorded as `sync_requested` with its job id; files
-  the sync then deletes are recorded as `track_rule_deleted`, without an actor.
+  the sync then deletes are recorded as `track_rule_deleted`, without an actor. A video deleted with `delete_video`
+  is recorded as `video_deleted`, with the actor.
 
 ## Limits
 

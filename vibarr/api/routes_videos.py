@@ -1136,3 +1136,9 @@ def post_ignore(request: Request, video_id: str) -> dict[str, object]:
 def post_unignore(request: Request, video_id: str) -> dict[str, object]:
     """Return an ignored video to discovered."""
     return unignore_video(get_db(request), video_id, actor="user")
+
+
+@router.post("/videos/{video_id}/delete")
+def post_delete(request: Request, video_id: str) -> dict[str, object]:
+    """Delete a placed video and its sidecars; it is never fetched again unless approved."""
+    return delete_video(get_settings(request), get_db(request), video_id, actor="user")

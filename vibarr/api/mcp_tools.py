@@ -361,6 +361,29 @@ def _write_tools(server: MCPServer[object], store: SettingsStore) -> None:
             return _done(conn, video_id)
 
     @server.tool(annotations=GATED)
+    def delete_video(video_id: str, confirm: Confirm = None) -> dict[str, object]:
+        """Delete one downloaded video and its sidecar files from the music-videos share.
+
+        It is not downloaded again unless approve_video is called for it. Without confirm it
+        only shows what would be deleted.
+        """
+        with _call(store, "delete_video") as (settings, conn):
+            row = routes_videos.video_row(conn, video_id)
+            plan = routes_videos.plan_delete(settings, conn, row)
+            files = [item.as_dict() for item in plan.files]
+            # downloaded_at: an old value must not confirm deleting a later download.
+            token = _token("delete", video_id, row["path"], row["downloaded_at"], files)
+            if confirm != token and not routes_videos.owner_deleted(row):
+                preview = {
+                    "video": _summary(row),
+                    "would_delete": _listed(files, limit=None),
+                    "bytes_to_free": plan.bytes_freed,
+                }
+                return _ask(token, confirm, preview)
+            result = routes_videos.delete_video(settings, conn, video_id, actor=ACTOR)
+            return {"status": "done", **result}
+
+    @server.tool(annotations=GATED)
     def sync(artist_id: int | None, confirm: Confirm = None) -> dict[str, object]:
         """Sync one artist's tracks, or everything when artist_id is null.
 

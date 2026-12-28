@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from m3_fixtures import album_dir
 from test_discovery import seed_artist, seed_channel, videos
 from test_track_rule import (
@@ -28,6 +29,7 @@ from test_track_rule import (
 
 from vibarr import download, track_rule, worker
 from vibarr.api import routes_videos
+from vibarr.api.app import create_app
 from vibarr.config import Settings
 
 KEY = {"X-Api-Key": "test-api-key"}
@@ -324,3 +326,34 @@ def with_plex(settings: Settings) -> Settings:
     return settings.model_copy(
         update={"plex_url": "http://plex.example.test:32400", "plex_token": "fixture-token"}
     )
+
+
+def test_the_route_needs_the_key_and_answers_like_the_service(tmp_path: Path) -> None:
+    settings, conn, path = place_unmatched(tmp_path)
+    seed_video(conn, WAITING, "Waiting", decision=None)
+    conn.close()
+    with TestClient(create_app(settings)) as client:
+        url = f"/api/videos/{PLACED}/delete"
+        assert client.post(url).status_code == 401
+        assert path.is_file()
+        assert client.post("/api/videos/nope/delete", headers=KEY).status_code == 404
+        waiting = client.post(f"/api/videos/{WAITING}/delete", headers=KEY)
+        assert waiting.status_code == 422
+        assert "not_downloaded" in waiting.json()["detail"]
+        done = client.post(url, headers=KEY)
+        assert done.status_code == 200
+        assert set(done.json()) == {
+            "video_id",
+            "artist_id",
+            "artist",
+            "title",
+            "already_deleted",
+            "deleted_files",
+            "bytes_freed",
+        }
+        assert str(tmp_path) not in done.text
+        assert not path.exists()
+        again = client.post(url, headers=KEY)
+        assert (again.status_code, again.json()["already_deleted"]) == (200, True)
+        shown = client.get(f"/api/videos/{PLACED}", headers=KEY).json()
+        assert shown["error_class"] == "owner_deleted"

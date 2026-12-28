@@ -40,7 +40,7 @@ INITIALIZE = {
 }
 ACCEPT = {"Accept": "application/json, text/event-stream"}
 CHANNEL = "UC" + "a" * 22
-GATED = {"approve_all_pending", "relink_video", "sync", "update_settings"}
+GATED = {"approve_all_pending", "delete_video", "relink_video", "sync", "update_settings"}
 READ = {"list_artists", "list_videos", "get_video", "list_tracks", "queue_status", "get_settings"}
 
 
@@ -200,7 +200,7 @@ def test_an_mcp_client_lists_tools_reads_and_makes_a_gated_write(tmp_path: Path,
 
     async def body(client: Client) -> None:
         tools = (await client.list_tools()).tools
-        assert len(tools) == 17
+        assert len(tools) == 18
 
         queue = data(await client.call_tool("list_videos", {"pending": True}))
         assert {video["video_id"] for video in queue["videos"]} == PENDING
@@ -374,6 +374,59 @@ def test_relink_shows_the_move_first(tmp_path: Path) -> None:
         assert "track belongs to a different artist" in error(foreign)
 
     with_client(settings, body)
+
+
+def test_delete_shows_the_files_first(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="global")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    path = download.download_video(settings, conn, VIDEO_ID).path
+    conn.close()
+    assert path is not None
+
+    async def body(client: Client) -> None:
+        before, files = dump(settings), _files(settings)
+        asked = data(await client.call_tool("delete_video", {"video_id": VIDEO_ID}))
+        assert asked["status"] == "confirm_required"
+        assert asked["video"]["video_id"] == VIDEO_ID
+        listed = {item["file"] for item in asked["would_delete"]["shown"]}
+        assert path.relative_to(settings.musicvideos_dir).as_posix() in listed
+        assert asked["bytes_to_free"] > 0
+        assert str(tmp_path) not in json.dumps(asked)
+        wrong = data(
+            await client.call_tool("delete_video", {"video_id": VIDEO_ID, "confirm": "wrong"})
+        )
+        assert wrong["message"] == mcp_tools.ASK_AGAIN
+        assert (dump(settings), _files(settings)) == (before, files)
+
+        call = {"video_id": VIDEO_ID, "confirm": asked["confirm"]}
+        done = data(await client.call_tool("delete_video", call))
+        assert (done["status"], done["already_deleted"]) == ("done", False)
+        assert {item["file"] for item in done["deleted_files"]} == listed
+        assert done["bytes_freed"] == asked["bytes_to_free"]
+        assert not path.exists()
+        again = data(await client.call_tool("delete_video", {"video_id": VIDEO_ID}))
+        assert (again["status"], again["already_deleted"]) == ("done", True)
+
+    with_client(settings, body)
+    assert [event["actor"] for event in events(settings, "video_deleted")] == ["mcp"]
+
+
+def test_delete_refuses_a_video_beside_a_track(tmp_path: Path) -> None:
+    settings = m3_settings(tmp_path, VIBARR_OUTPUT_MODE="inline")
+    conn = connect(settings)
+    seed_library(conn, settings)
+    path = download.download_video(settings, conn, VIDEO_ID).path
+    conn.close()
+
+    async def body(client: Client) -> None:
+        before = dump(settings)
+        refused = await client.call_tool("delete_video", {"video_id": VIDEO_ID})
+        assert "outside_share" in error(refused)
+        assert dump(settings) == before
+
+    with_client(settings, body)
+    assert path is not None and path.is_file()
 
 
 def test_a_channel_can_be_added_by_id_or_url(
