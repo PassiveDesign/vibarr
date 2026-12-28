@@ -16,6 +16,9 @@ of a review filter as single Approve does, but leaves those the track-match rule
 :func:`plan_selected_approval` and :func:`approve_selected` do the same for an exact list of ids.
 Bulk rejection (:func:`plan_bulk_rejection`, :func:`plan_selected_rejection`) takes every pending
 video of the set: the track-match rule is no reason to keep one.
+
+Deletion (:func:`delete_video`) removes one placed video through the same code as the track-match
+rule and records it as a human rejection.
 """
 
 from __future__ import annotations
@@ -173,14 +176,24 @@ def _apply_decision(
     now = _now()
     video_id = str(row["video_id"])
     new_status = "discovered" if decision == "approved" else "rejected"
+    # A human decision replaces the track-match rule's reason; an approval also undoes a deletion.
+    replaced = track_rule.OWNER_REASON if decision == "approved" else track_rule.REASON
     conn.execute(
         "UPDATE video AS v SET decision = ?, status = CASE WHEN v.status = 'downloaded' "
         f"OR {library.OBTAINED_SQL} THEN v.status ELSE ? END, "
-        # A human decision replaces the track-match rule's reason.
-        "error_message = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_message END, "
-        "error_class = CASE WHEN v.error_class = ? THEN NULL ELSE v.error_class END, "
+        "error_message = CASE WHEN v.error_class IN (?, ?) THEN NULL ELSE v.error_message END, "
+        "error_class = CASE WHEN v.error_class IN (?, ?) THEN NULL ELSE v.error_class END, "
         "updated_at = ? WHERE v.video_id = ?",
-        (decision, new_status, track_rule.REASON, track_rule.REASON, now, video_id),
+        (
+            decision,
+            new_status,
+            track_rule.REASON,
+            replaced,
+            track_rule.REASON,
+            replaced,
+            now,
+            video_id,
+        ),
     )
     cancelled: dict[str, int] = {}
     if decision == "rejected":
@@ -858,6 +871,94 @@ def unignore_video(
             },
         )
     return video_payload(video_row(conn, video_id))
+
+
+NOT_DOWNLOADED = "not_downloaded"
+DELETE_REFUSALS: dict[str, str] = {
+    NOT_DOWNLOADED: "it has no downloaded file",
+    "outside_share": "its file is not in the music-videos share",
+    "not_a_vibarr_video": "its path is not a regular .mp4 file",
+    "share_unavailable": "the folder of its file is missing; check that the share is mounted",
+    "path_shared": "another video uses the same file",
+}
+
+
+def _delete_refused(reason: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=f"not deleted ({reason}): {DELETE_REFUSALS[reason]}",
+    )
+
+
+def owner_deleted(row: sqlite3.Row) -> bool:
+    """True when the owner deleted this video and has not approved it since."""
+    return bool(row["status"] == "rejected" and row["error_class"] == track_rule.OWNER_REASON)
+
+
+def _check_deletable(row: sqlite3.Row) -> None:
+    if not library.is_obtained({"status": row["status"], "path": row["path"]}):
+        raise _delete_refused(NOT_DOWNLOADED)
+
+
+def plan_delete(
+    settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row
+) -> track_rule.Deletion:
+    """What :func:`delete_video` would remove.  Writes nothing; raises the same refusals."""
+    if owner_deleted(row):
+        return track_rule.Deletion()
+    _check_deletable(row)
+    plan = track_rule.plan_deletion(settings, conn, row)
+    if plan.keep_reason is not None:
+        raise _delete_refused(plan.keep_reason)
+    return plan
+
+
+def _deletion_payload(
+    row: sqlite3.Row, deletion: track_rule.Deletion, *, already: bool
+) -> dict[str, object]:
+    return {
+        "video_id": str(row["video_id"]),
+        "artist_id": int(row["artist_id"]),
+        "artist": str(row["artist_name"]),
+        "title": str(row["title"]),
+        "already_deleted": already,
+        "deleted_files": [item.as_dict() for item in deletion.files],
+        "bytes_freed": deletion.bytes_freed,
+    }
+
+
+def delete_video(
+    settings: Settings, conn: sqlite3.Connection, video_id: str, *, actor: str = "user"
+) -> dict[str, object]:
+    """Delete one placed video and its sidecars; only an approval brings it back.
+
+    Repeating the call changes nothing, or finishes a deletion that failed part-way.
+    """
+    row = video_row(conn, video_id)
+    if owner_deleted(row):
+        return _deletion_payload(row, track_rule.Deletion(), already=True)
+    _check_deletable(row)
+    try:
+        deletion = track_rule.delete_for_owner(settings, conn, row, actor=actor)
+    except (OSError, sqlite3.Error) as exc:
+        logger.exception(
+            "deletion interrupted", extra={"event": "video_delete_failed", "video_id": video_id}
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="the deletion was interrupted and is not recorded. "
+            "Repeat the call to finish it.",
+        ) from exc
+    if deletion.keep_reason is not None:
+        raise _delete_refused(deletion.keep_reason)
+    if deletion.failed is not None:
+        gone = ", ".join(item.file for item in deletion.files) or "nothing"
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"could not remove {deletion.failed}; the video is not recorded as deleted. "
+            f"Removed before that: {gone}. Repeat the call to finish it.",
+        )
+    return _deletion_payload(row, deletion, already=False)
 
 
 def find_videos(

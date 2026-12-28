@@ -726,10 +726,12 @@ def _screen_candidate(
 
 
 def _decided_by_user(conn: sqlite3.Connection, video_id: str) -> bool:
-    """True when a human approved or rejected this video under any artist."""
+    """True when a human approved, rejected or deleted this video under any artist."""
     row = conn.execute(
-        "SELECT 1 FROM candidate WHERE video_id = ? AND decided_by = 'user' LIMIT 1",
-        (video_id,),
+        "SELECT 1 FROM candidate WHERE video_id = ? AND decided_by = 'user' "
+        # A deleted video may have no candidate row to carry the decision.
+        "UNION ALL SELECT 1 FROM video WHERE video_id = ? AND error_class = ? LIMIT 1",
+        (video_id, video_id, track_rule.OWNER_REASON),
     ).fetchone()
     return row is not None
 

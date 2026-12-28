@@ -3,8 +3,9 @@
 "Match" is the title and duration gate of :mod:`vibarr.matching`; the confidence floor only
 decides whether the video is also linked.  A rule rejection carries ``error_class =
 'no_track_match'`` and ``decided_by = 'auto'``, so it is never mistaken for a human decision and
-is undone when a later sync brings a matching track.  Files are deleted in exactly one place,
-:func:`apply_after_sync`, and only through :func:`vibarr.storage.remove_owned_file`.
+is undone when a later sync brings a matching track.  Placed videos are deleted
+in exactly one place, :func:`_delete_placed`, for the rule (:func:`apply_after_sync`) and for the
+owner (:func:`delete_for_owner`), and only through :func:`vibarr.storage.remove_owned_file`.
 
 ``discovery`` and ``download`` import this module, so it imports them inside functions.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import stat
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -34,6 +36,9 @@ MESSAGE: Final[str] = "no track Lidarr lists for this artist matches the title a
 #: Bulk approval only: the title matches, but a duration is missing.
 UNKNOWN_REASON: Final[str] = "track_match_unknown"
 UNKNOWN_MESSAGE: Final[str] = "the title matches a track, but a duration is missing"
+#: The owner deleted the video.  Never restored by the rule; an approval undoes it.
+OWNER_REASON: Final[str] = "owner_deleted"
+OWNER_MESSAGE: Final[str] = "you deleted this video; approve it to download it again"
 
 Verdict = Literal["match", "unknown", "none"]
 
@@ -160,12 +165,15 @@ def bulk_skip_reason(
     return UNKNOWN_REASON if verdict == "unknown" else REASON
 
 
-def _reject_candidates(conn: sqlite3.Connection, video_id: str, now: str) -> None:
+def _reject_candidates(
+    conn: sqlite3.Connection, video_id: str, now: str, *, decided_by: str = "auto"
+) -> None:
+    """Reject the video for every artist; the rule leaves rows a human decided alone."""
     conn.execute(
         "UPDATE candidate SET status = 'rejected', track_ref_id = NULL, decided_at = ?, "
-        "decided_by = 'auto', updated_at = ? "
-        "WHERE video_id = ? AND COALESCE(decided_by, '') <> 'user'",
-        (now, now, video_id),
+        "decided_by = ?, updated_at = ? "
+        "WHERE video_id = ? AND (? = 'user' OR COALESCE(decided_by, '') <> 'user')",
+        (now, decided_by, now, video_id, decided_by),
     )
 
 
@@ -491,8 +499,90 @@ def _album_links(conn: sqlite3.Connection, path: Path, video_id: str) -> list[Pa
     return [link for link in links if link.is_symlink() and link.parent / os.readlink(link) == path]
 
 
-def _delete(settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
-    """Delete one placed video with its own sidecars, then mark the row; False when kept.
+@dataclass(frozen=True, slots=True)
+class DeletedFile:
+    """One file of a video; ``file`` is relative to the share, or a bare name outside it."""
+
+    file: str
+    size_bytes: int
+
+    def as_dict(self) -> dict[str, object]:
+        return {"file": self.file, "size_bytes": self.size_bytes}
+
+
+@dataclass(frozen=True, slots=True)
+class Deletion:
+    """The files a deletion removed (or would remove), and why it stopped, if it did."""
+
+    files: tuple[DeletedFile, ...] = ()
+    #: A guard refused: nothing was touched.
+    keep_reason: str | None = None
+    #: This file could not be removed: ``files`` are gone, the row is unchanged.
+    failed: str | None = None
+
+    @property
+    def done(self) -> bool:
+        return self.keep_reason is None and self.failed is None
+
+    @property
+    def bytes_freed(self) -> int:
+        return sum(item.size_bytes for item in self.files)
+
+
+@dataclass(frozen=True, slots=True)
+class _Cause:
+    """Who deletes a placed video, and how that is recorded."""
+
+    reason: str
+    message: str
+    decided_by: str
+    event: str
+    log: str
+    actor: str | None = None
+
+
+_RULE: Final = _Cause(
+    reason=REASON,
+    message=MESSAGE,
+    decided_by="auto",
+    event="track_rule_deleted",
+    log="deleted a video that matches no Lidarr track",
+)
+
+
+def _details(row: sqlite3.Row) -> dict[str, str]:
+    return {
+        "artist": str(row["artist_name"]),
+        "title": str(row["title"]),
+        "path": str(row["path"]),
+    }
+
+
+def _describe(settings: Settings, path: Path) -> DeletedFile | None:
+    """The name and size of a file, or ``None`` when there is none.  A link frees nothing."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    size = 0 if stat.S_ISLNK(info.st_mode) else info.st_size
+    return DeletedFile(_share_name(settings, path), size)
+
+
+def plan_deletion(settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row) -> Deletion:
+    """What :func:`delete_for_owner` would remove now.  Writes nothing."""
+    video_id, path = str(row["video_id"]), Path(str(row["path"]))
+    keep = _keep_reason(settings, conn, video_id, path)
+    if keep is not None:
+        return Deletion(keep_reason=keep)
+    targets = (*_album_links(conn, path, video_id), *_sidecars(path, video_id), path)
+    described = (_describe(settings, target) for target in targets)
+    return Deletion(tuple(item for item in described if item is not None))
+
+
+def _delete_placed(
+    settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row, cause: _Cause
+) -> Deletion:
+    """Delete one placed video with its own sidecars, then mark the row.
 
     The video goes last and the row after it, so an interrupted run is finished by the next one.
     """
@@ -500,46 +590,74 @@ def _delete(settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row) -> b
 
     video_id, artist_id = str(row["video_id"]), int(row["artist_id"])
     path = Path(str(row["path"]))
-    details = {"artist": str(row["artist_name"]), "title": str(row["title"]), "path": str(path)}
+    details = _details(row)
     keep = _keep_reason(settings, conn, video_id, path)
     if keep is not None:
-        logger.warning(
-            "unmatched video kept",
-            extra={"event": "track_rule_kept", "video_id": video_id, "reason": keep, **details},
-        )
-        return False
+        return Deletion(keep_reason=keep)
     sidecars = _sidecars(path, video_id)
+    removed: list[DeletedFile] = []
     for target in (*_album_links(conn, path, video_id), *sidecars, path):
+        described = _describe(settings, target)
         removal = storage.remove_owned_file(
-            settings, conn, target, reason=REASON, artist_id=artist_id, video_id=video_id
+            settings, conn, target, reason=cause.reason, artist_id=artist_id, video_id=video_id
         )
         if not removal.deleted:
-            return False
+            return Deletion(tuple(removed), failed=_share_name(settings, target))
+        if described is not None:  # it was already gone: not something this run deleted
+            removed.append(described)
+    deletion = Deletion(tuple(removed))
     archive_removed = download.remove_from_archive(settings.archive_path, video_id)
+    payload: dict[str, object] = {
+        "reason": cause.reason,
+        **details,
+        "sidecars": [str(item) for item in sidecars],
+        "archive_removed": archive_removed,
+    }
+    if cause.actor is not None:
+        payload.update(actor=cause.actor, bytes_freed=deletion.bytes_freed)
     now = _now()
     with db.transaction(conn):
         conn.execute(
             "UPDATE video SET status = 'rejected', decision = 'rejected', track_ref_id = NULL, "
             "match_confidence = NULL, path = NULL, size_bytes = NULL, quality = NULL, "
             "error_class = ?, error_message = ?, updated_at = ? WHERE video_id = ?",
-            (REASON, MESSAGE, now, video_id),
+            (cause.reason, cause.message, now, video_id),
         )
-        _reject_candidates(conn, video_id, now)
-        download.cancel_refused_download_jobs(conn, video_id, error=MESSAGE)
+        _reject_candidates(conn, video_id, now, decided_by=cause.decided_by)
+        download.cancel_refused_download_jobs(conn, video_id, error=cause.message)
         storage.record_event(
-            conn,
-            kind="track_rule_deleted",
-            artist_id=artist_id,
-            video_id=video_id,
-            payload={
-                "reason": REASON,
-                **details,
-                "sidecars": [str(item) for item in sidecars],
-                "archive_removed": archive_removed,
+            conn, kind=cause.event, artist_id=artist_id, video_id=video_id, payload=payload
+        )
+    logger.warning(cause.log, extra={"event": cause.event, "video_id": video_id, **details})
+    return deletion
+
+
+def _delete(settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Delete one placed video the rule does not allow; False when it was kept."""
+    deletion = _delete_placed(settings, conn, row, _RULE)
+    if deletion.keep_reason is not None:
+        logger.warning(
+            "unmatched video kept",
+            extra={
+                "event": "track_rule_kept",
+                "video_id": str(row["video_id"]),
+                "reason": deletion.keep_reason,
+                **_details(row),
             },
         )
-    logger.warning(
-        "deleted a video that matches no Lidarr track",
-        extra={"event": "track_rule_deleted", "video_id": video_id, **details},
+    return deletion.done
+
+
+def delete_for_owner(
+    settings: Settings, conn: sqlite3.Connection, row: sqlite3.Row, *, actor: str
+) -> Deletion:
+    """Delete one placed video on request: a human rejection for every artist sharing it."""
+    cause = _Cause(
+        reason=OWNER_REASON,
+        message=OWNER_MESSAGE,
+        decided_by="user",
+        event="video_deleted",
+        log="deleted a video on request",
+        actor=actor,
     )
-    return True
+    return _delete_placed(settings, conn, row, cause)
