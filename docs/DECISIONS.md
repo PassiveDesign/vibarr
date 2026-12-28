@@ -627,3 +627,14 @@ were open, what was decided, and what it costs. The three decisions the brief se
     reject downloads nothing. Cost: Reject all can take more videos than Approve all for the same filter.
 95. **A confirmation is tied to its action as well as its videos.** An approve token cannot confirm a reject, or
     the reverse. Undoing is one video at a time, from Videos.
+
+---
+
+## Delete one video (v0.13.0)
+
+96. **The owner's deletion and the track-match rule share one code path.** The guards and the sidecar list cannot
+    drift apart. Cost: videos placed beside a track cannot be deleted here.
+97. **A deletion is a human rejection with its own reason (`owner_deleted`).** The reason also protects a video
+    that has no candidate row. Only an approval clears it.
+98. **A deletion's Plex refresh ignores the debounce.** A skipped scan is never made up, so the entry would stay
+    in Plex. Cost: one section scan per deletion.

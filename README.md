@@ -396,6 +396,10 @@ prefix, song title, token, final path). Nothing outside the music-video tree is 
 removed from a library directory is the `.part` of a Vibarr placement and a video Vibarr itself placed (on a
 relink you asked for).
 
+**Delete one video.** `POST /api/videos/{id}/delete`, or `delete_video` for an agent, removes a downloaded video
+and its sidecar files from `VIBARR_MUSICVIDEOS_DIR`. It is then rejected with the reason `owner_deleted` and never
+fetched again; approve it to download it again. Videos placed beside a track are refused.
+
 ---
 
 ## API
@@ -419,6 +423,7 @@ All routes need `X-Api-Key: $VIBARR_API_KEY`. `/api/health` is exempt.
 | `POST /api/videos/{id}/retry` | retry a failed/ignored video as a fresh download job |
 | `POST /api/videos/{id}/ignore` | ignore a video; stops future sweeps until unignored |
 | `POST /api/videos/{id}/unignore` | return an ignored video to `discovered` |
+| `POST /api/videos/{id}/delete` | delete a downloaded video and its sidecar files from the music-videos share; returns `artist`, `title`, `deleted_files`, `bytes_freed`. 422 = refused, with the reason; 500 = a file could not be removed, repeat to finish |
 | `GET /api/queue` · `POST …/pause` `…/resume` `…/{id}/retry` `…/{id}/cancel` | the download queue; `type=<job type>` or `all`; also `pause_reason`, `counts`, `downloads_last_hour`, `max_downloads_per_hour` |
 | `POST /api/plex/refresh` | queue one Plex scan + refresh pass |
 | `GET /api/plex/status` | refresh configuration, debounce windows, recent failures |
@@ -447,7 +452,7 @@ curl -s -X PATCH -H "X-Api-Key: $VIBARR_API_KEY" -H "Content-Type: application/j
 ## Agents (MCP)
 
 An AI agent can manage Vibarr at `http://your-host:8484/mcp`, with the same `X-Api-Key`. Bulk and destructive
-actions return a preview first. Setup and the list of tools: [`docs/mcp.md`](docs/mcp.md).
+actions return a preview first. `delete_video` deletes one video. Setup and the list of tools: [`docs/mcp.md`](docs/mcp.md).
 
 ---
 

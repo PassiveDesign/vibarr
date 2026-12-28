@@ -158,6 +158,9 @@ Cleanup rules Vibarr applies at every start and sweep:
   mode also the link Vibarr created for them in the album folder. Audio, shared artwork, videos placed beside a
   track and videos you approved or relinked are never deleted, and nothing is deleted for an artist whose Lidarr
   track list is missing or incomplete;
+- a video you delete (`POST /api/videos/{id}/delete` or the MCP tool `delete_video`) is removed from the
+  music-videos share with its own sidecars, and in `symlink` mode its album link. It is recorded as a
+  `video_deleted` event;
 - nothing else is ever deleted. Otherwise a file Vibarr placed is only removed when *you* relink it.
 
 ---

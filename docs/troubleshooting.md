@@ -106,6 +106,7 @@ dead again — that is deliberate, so a permanently broken video cannot loop.
 | Relink in `symlink` mode created no link in the album folder | links are only created when a video is downloaded | `symlink` mode is unsupported (use `inline` or `global`); known limit: the file in the share and the track link in Vibarr are correct |
 | A downloaded video disappeared after upgrading | the track-match rule (v0.9.0) deleted it: it matches no track Lidarr lists (event `track_rule_deleted` names the artist, title and path) | click **Approve** on `/ui/videos` to download it again, or set `VIBARR_REQUIRE_TRACK_MATCH=false` and run `discover` |
 | Log shows `track_rule_kept` | an unmatched video was not deleted: `outside_share` (placed beside a track), `not_a_vibarr_video`, `share_unavailable`, `path_shared` (another video has the same path) | nothing is changed; remove the file by hand if you do not want it, or restore the share |
+| A video you deleted is still listed in Plex | `VIBARR_PLEX_VIDEO_SECTION_ID` is not set, or Plex does not empty its trash after a scan | set the section id; in Plex turn on **Empty trash automatically after every scan**, or empty the trash of that library by hand |
 
 The dry-run page (`/ui/dryrun`) prints the exact filename and absolute path for every pending video in every
 mode. If a sweep would do something surprising, look there first — it cannot disagree with the writer, because

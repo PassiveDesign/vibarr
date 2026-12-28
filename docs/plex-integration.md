@@ -123,6 +123,10 @@ per 10 minutes. Both windows are configuration:
 - `VIBARR_PLEX_REFRESH_ARTIST_DEBOUNCE_S` (default `600`)
 - `VIBARR_PLEX_REFRESH_LIBRARY_DEBOUNCE_S` (default `3600`)
 
+Deleting a video through Vibarr queues the same refresh, and it does not wait for these windows. Plex removes
+the entry only if **Empty trash automatically after every scan** is on (Settings → Library), and the Music Videos
+library is scanned only when `VIBARR_PLEX_VIDEO_SECTION_ID` is set.
+
 If an artist has no directory in the music share that Vibarr can name — global mode, or a path-parity failure —
 one library-wide scan is used instead, still limited to one per hour.
 
