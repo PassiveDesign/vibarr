@@ -245,7 +245,10 @@ def run_download(
 def run_plex_refresh(
     settings: Settings, conn: sqlite3.Connection, payload: Mapping[str, object]
 ) -> None:
-    """Refresh Plex for a batch: explicit ``artist_ids``, else every artist with a file."""
+    """Refresh Plex for a batch: explicit ``artist_ids``, else every artist with a file.
+
+    ``deleted_artist_id`` marks a deletion.
+    """
     from vibarr import plex_refresh
 
     raw_ids = payload.get("artist_ids")
@@ -256,7 +259,10 @@ def run_plex_refresh(
         single = payload.get("artist_id")
         if isinstance(single, int):
             artist_ids = [single]
-    report = plex_refresh.refresh_after_batch(settings, conn, artist_ids)
+    deleted = payload.get("deleted_artist_id")
+    report = plex_refresh.refresh_after_batch(
+        settings, conn, artist_ids, deleted_artist_id=deleted if isinstance(deleted, int) else None
+    )
     summary = report.as_dict()
     summary.pop("artists", None)
     logger.info("plex refresh finished", extra={"event": "plex_refresh_job", **summary})

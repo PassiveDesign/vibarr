@@ -395,18 +395,49 @@ def refresh_after_batch(
     *,
     adapter: PlexAdapter | None = None,
     clock: Callable[[], datetime] | None = None,
+    deleted_artist_id: int | None = None,
 ) -> RefreshReport:
     """Scan and refresh every touched artist, honouring both debounces.
+
+    ``deleted_artist_id`` had a file deleted: it joins the batch, and neither it nor the Music
+    Videos section waits for its debounce, because no later pass would report the deletion.
 
     ``artist_ids`` defaults to every artist with a placed file.  This function never raises:
     a Plex failure lands on the artist's result row and in the ``event`` table, and an
     unexpected error is logged and reported so a completed batch is never lost to it.
     """
     try:
-        return _refresh_after_batch(settings, conn, artist_ids, adapter=adapter, clock=clock)
+        return _refresh_after_batch(
+            settings,
+            conn,
+            artist_ids,
+            adapter=adapter,
+            clock=clock,
+            deleted_artist_id=deleted_artist_id,
+        )
     except Exception as exc:  # noqa: BLE001 - a refresh must never break a batch
         logger.exception("plex refresh crashed", extra={"event": "plex_refresh_error"})
         return RefreshReport(enabled=True, error=type(exc).__name__)
+
+
+def request_after_deletion(settings: Settings, conn: sqlite3.Connection, artist_id: int) -> None:
+    """Queue the refresh a placement queues, for a deletion; a failure never undoes one."""
+    from vibarr import worker
+
+    if not enabled(settings):
+        return
+    payload = {"deleted_artist_id": artist_id}
+    try:
+        queued = conn.execute(
+            "SELECT 1 FROM job WHERE type = 'plex_refresh' AND state = 'queued' "
+            "AND payload_json = ? LIMIT 1",
+            (json.dumps(payload),),
+        ).fetchone()
+        # A running pass may have scanned before the deletion, so only a queued one counts.
+        if queued is None:
+            worker.enqueue(conn, "plex_refresh", payload)
+    except sqlite3.Error:
+        logger.exception("could not queue a plex refresh", extra={"event": "plex_refresh_error"})
 
 
 def _refresh_after_batch(
@@ -416,6 +447,7 @@ def _refresh_after_batch(
     *,
     adapter: PlexAdapter | None,
     clock: Callable[[], datetime] | None,
+    deleted_artist_id: int | None,
 ) -> RefreshReport:
     now = (clock or now_utc)()
     if not enabled(settings):
@@ -446,12 +478,16 @@ def _refresh_after_batch(
     skipped = 0
     library_scan = False
 
-    for artist_id in artist_ids if artist_ids is not None else placed_artist_ids(conn):
+    targets = list(artist_ids if artist_ids is not None else placed_artist_ids(conn))
+    if deleted_artist_id is not None and deleted_artist_id not in targets:
+        targets.append(deleted_artist_id)
+
+    for artist_id in targets:
         artist = _artist_ref(conn, artist_id)
         if artist is None:
             continue
         debounce_key = f"{ARTIST_DEBOUNCE_KEY}.{artist_id}"
-        if _debounced(
+        if artist_id != deleted_artist_id and _debounced(
             conn,
             debounce_key,
             window_s=settings.plex_refresh_artist_debounce_s,
@@ -519,7 +555,7 @@ def _refresh_after_batch(
     video_section: SectionRefresh | None = None
     if video_section_enabled(settings):
         video_section_id = settings.plex_video_section_id
-        if _debounced(
+        if deleted_artist_id is None and _debounced(
             conn,
             VIDEO_SECTION_REFRESH_KEY,
             window_s=settings.plex_refresh_library_debounce_s,

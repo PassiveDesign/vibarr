@@ -35,7 +35,7 @@ from typing import cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
-from vibarr import content, db, library, matching, track_rule, worker
+from vibarr import content, db, library, matching, plex_refresh, track_rule, worker
 from vibarr import download as download_engine
 from vibarr.api.deps import get_db, get_settings, require_api_key
 from vibarr.api.routes_artists import VIDEO_STATUSES, _artist_row
@@ -958,6 +958,7 @@ def delete_video(
             detail=f"could not remove {deletion.failed}; the video is not recorded as deleted. "
             f"Removed before that: {gone}. Repeat the call to finish it.",
         )
+    plex_refresh.request_after_deletion(settings, conn, int(row["artist_id"]))
     return _deletion_payload(row, deletion, already=False)
 
 

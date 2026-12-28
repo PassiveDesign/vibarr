@@ -28,6 +28,7 @@ from test_track_rule import (
 
 from vibarr import download, track_rule, worker
 from vibarr.api import routes_videos
+from vibarr.config import Settings
 
 KEY = {"X-Api-Key": "test-api-key"}
 WAITING = "bbbbbbbbbb2"
@@ -293,3 +294,33 @@ def test_an_interrupted_deletion_is_finished_by_a_repeat(
     assert videos(conn)[PLACED]["error_class"] == "owner_deleted"
     assert not download.archive_contains(settings.archive_path, PLACED)
     conn.close()
+
+
+@pytest.mark.parametrize("plex", [True, False])
+def test_only_a_finished_deletion_queues_a_plex_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plex: bool
+) -> None:
+    settings, conn, path = place_unmatched(tmp_path)
+    if plex:
+        settings = with_plex(settings)
+
+    def jobs() -> list[object]:
+        rows = conn.execute("SELECT payload_json FROM job WHERE type = 'plex_refresh'").fetchall()
+        return [json.loads(str(row[0])) for row in rows]
+
+    with monkeypatch.context() as patched:
+        refuse_unlink(patched, path)
+        with pytest.raises(HTTPException):
+            routes_videos.delete_video(settings, conn, PLACED)
+    assert jobs() == []
+    routes_videos.delete_video(settings, conn, PLACED)
+    routes_videos.delete_video(settings, conn, PLACED)
+    assert jobs() == ([{"deleted_artist_id": 1}] if plex else [])
+    conn.close()
+
+
+def with_plex(settings: Settings) -> Settings:
+    # Set after the download, so placing the file calls no Plex.
+    return settings.model_copy(
+        update={"plex_url": "http://plex.example.test:32400", "plex_token": "fixture-token"}
+    )

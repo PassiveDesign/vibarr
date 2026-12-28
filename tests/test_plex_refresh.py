@@ -12,7 +12,7 @@ import httpx
 import pytest
 from m3_fixtures import m3_settings, seed_library
 
-from vibarr import plex_refresh
+from vibarr import plex_refresh, worker
 from vibarr.adapters.base import AdapterError, HttpJsonTransport
 from vibarr.adapters.plex import PlexAdapter, PlexArtist, PlexSection
 from vibarr.config import Settings
@@ -400,3 +400,63 @@ def test_adapter_reports_a_client_error_class() -> None:
     with pytest.raises(AdapterError) as error:
         adapter.refresh_metadata("4040")
     assert error.value.error_class == "http_client"
+
+
+def test_a_deletion_does_not_wait_for_the_debounce(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    seed_library(conn, settings, artist_id=2, artist_name="Artist Two", video_id="aaaaaaaaaa2")
+    configured = settings.model_copy(update={"plex_video_section_id": 11})
+    fake = FakePlex()
+    start = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    plex_refresh.refresh_after_batch(configured, conn, [1, 2], adapter=fake, clock=lambda: start)
+    fake.section_calls.clear()
+
+    report = plex_refresh.refresh_after_batch(
+        configured,
+        conn,
+        [1, 2],
+        adapter=fake,
+        clock=lambda: start + timedelta(seconds=60),
+        deleted_artist_id=1,
+    )
+
+    assert [artist.artist_id for artist in report.artists] == [1]
+    assert report.skipped == 1
+    assert fake.section_calls == [(1, str(settings.music_dir / "Artist One")), (11, None)]
+
+
+def test_a_deletion_refreshes_an_artist_without_files(
+    library: tuple[Settings, sqlite3.Connection],
+) -> None:
+    settings, conn = library
+    assert plex_refresh.placed_artist_ids(conn) == ()
+    report = plex_refresh.refresh_after_batch(
+        settings, conn, adapter=FakePlex(), deleted_artist_id=1
+    )
+    assert [artist.artist_id for artist in report.artists] == [1]
+
+
+def test_the_job_passes_the_deletion_on(
+    library: tuple[Settings, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, conn = library
+    seen: list[tuple[object, object]] = []
+
+    def record(
+        _settings: Settings,
+        _conn: sqlite3.Connection,
+        artist_ids: object = None,
+        *,
+        deleted_artist_id: int | None = None,
+    ) -> plex_refresh.RefreshReport:
+        seen.append((artist_ids, deleted_artist_id))
+        return plex_refresh.RefreshReport()
+
+    monkeypatch.setattr(plex_refresh, "refresh_after_batch", record)
+    plex_refresh.request_after_deletion(settings, conn, 1)
+    plex_refresh.request_after_deletion(settings, conn, 1)
+    assert worker.run_once(settings, conn, types=["plex_refresh"]) is not None
+    assert worker.run_once(settings, conn, types=["plex_refresh"]) is None
+    assert seen == [(None, 1)]
